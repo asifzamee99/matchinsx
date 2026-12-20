@@ -150,9 +150,9 @@ export function StandingsTable({ rows }: { rows: StandingRow[] }) {
         </thead>
         <tbody>
           {rows.map((r, i) => (
-            <tr key={r.team.id} className={cn("border-b border-steel-600/15 last:border-0", i < 2 && "bg-cyan-accent/[0.04]")}>
+            <tr key={r.team.id} className={cn("border-b border-steel-600/15 last:border-0", i < 3 && "bg-cyan-accent/[0.04]")}>
               <td className="px-3 py-2.5">
-                <span className={cn("num font-bold", i === 0 ? "text-gold-accent" : i < 2 ? "text-cyan-accent" : "text-steel-400")}>{i + 1}</span>
+                <span className={cn("num font-bold", i === 0 ? "text-gold-accent" : i < 3 ? "text-cyan-accent" : "text-steel-400")}>{i + 1}</span>
               </td>
               <td className="px-2 py-2.5">
                 <span className="flex items-center gap-2">
@@ -197,7 +197,7 @@ export function StandingsTable({ rows }: { rows: StandingRow[] }) {
         </tbody>
       </table>
       <p className="border-t border-steel-600/20 px-4 py-2 text-[11px] text-steel-500">
-        Win 3 · Draw 1 · Loss 0. Ties split by goal difference, then goals scored. Top two highlighted. Counts finished group matches only.
+        1st goes straight to the Final · 2nd v 3rd in the Semi-final. Win 3 · Draw 1 · Loss 0; ties split by goal difference, then goals scored. Counts finished group matches only.
       </p>
     </div>
   );

@@ -122,14 +122,17 @@ async function generateFixtures(b: Body) {
   if (teams.length < 2) throw new HttpError(400, "At least two teams are needed.");
   const order = restFriendlyOrder(roundRobin(teams.map((t) => t.id)));
 
+  // Every row carries the same keys: in a bulk insert a missing key is sent as NULL, not the default.
   const rows: Partial<Match>[] = order.map(({ pair, round }) => ({
     stage: "Group",
     round_label: `Matchday ${round}`,
     home_team_id: pair[0],
     away_team_id: pair[1],
+    home_label: "",
+    away_label: "",
   }));
   if (b.includeFinal) {
-    rows.push({ stage: "Final", round_label: "Final", home_label: "Group 1st", away_label: "Group 2nd" });
+    rows.push({ stage: "Final", round_label: "Final", home_team_id: null, away_team_id: null, home_label: "Group 1st", away_label: "Group 2nd" });
   }
   const venue = str(b.venue, 120);
   const out = rows.map((r, i) => {
