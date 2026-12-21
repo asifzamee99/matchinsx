@@ -6,6 +6,7 @@ import { TeamBadge } from "@/components/ui/TeamBadge";
 import { playRecord } from "@/lib/sounds";
 import type { Team } from "@/lib/types";
 import { eventMinuteLabel, type Match, type MatchEvent } from "@/lib/tournament";
+import { PlayerName } from "./parts";
 
 const GOALS = new Set(["GOAL", "PENALTY_GOAL", "OWN_GOAL"]);
 const MAX_AGE_MS = 3 * 60 * 1000;
@@ -71,7 +72,7 @@ export function GoalFlash({
             <div className="min-w-0 flex-1">
               <div className="display text-4xl font-extrabold uppercase italic leading-none tracking-wide text-green-300 sm:text-5xl">Goal!</div>
               <div className="mt-1 truncate text-base font-semibold text-white">
-                {goal.player_name ?? team?.name}
+                {goal.player_id ? <PlayerName id={goal.player_id} name={goal.player_name} withNo /> : team?.name}
                 {goal.type === "OWN_GOAL" && <span className="text-rose-300"> (o.g.)</span>}
                 {goal.type === "PENALTY_GOAL" && <span className="text-steel-300"> (pen)</span>}
                 <span className="ml-2 text-sm text-cyan-accent">{eventMinuteLabel(match, goal)}</span>

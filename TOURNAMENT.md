@@ -58,3 +58,23 @@ src/components/tournament/control/*.tsx         ← control-panel UI
   optional Final (Group 1st v Group 2nd; set the real teams in *Match settings* when known).
 - 20-minute halves, 5-minute extra-time halves, 7 players on the pitch.
 - Points: win 3, draw 1. Ties: goal difference, then goals scored.
+
+## Update 2 (21 Dec 2026): jerseys, captains, tie-breakers, undo and resets
+
+Run `supabase/update-2-jerseys-captains-undo.sql` once in the Supabase SQL Editor (safe to re-run).
+
+- **Jersey numbers** appear next to every player (squads, line-ups, goal buttons, timeline). Edit them in
+  Control → **Squads** (type the number, press Enter).
+- **Captains**: Control → **Squads** → press **C** next to the player. A gold "C" shows on the public page.
+- **Add a player** (late additions) in Control → **Squads**. Only players added there can be removed.
+- **Points table** order: points → goal difference → head-to-head (between the level teams) → penalty shoot-out.
+  The table shows a *Tie-break* column and a plain-language explanation. When teams are still level after
+  head-to-head, enter the shoot-out result in Control → **Table**.
+- **Big goal buttons**: in a live match, tap **GOAL** for the scoring team, then tap the player (number + name).
+  Tick *Penalty* or *Own goal* first if needed.
+- **Undo** (top of each match): reverses the last thing done in that match: goal, card, sub, whistle, line-up,
+  settings, even a match reset. Press repeatedly to go further back.
+- **Reset this match**: back to 0–0, clock, events and line-ups cleared (Undo brings it back).
+- **Reset tournament** (sidebar): every match back to scheduled with no events; fixtures, squads, jersey numbers
+  and captains are kept. Type RESET to confirm. This one can't be undone.
+- **Auction board** moved to `/auction` (the home page opens the Match Centre).

@@ -51,7 +51,7 @@ export function AdminPanel({ onLogout }: { onLogout: () => void }) {
           <div className="flex items-center gap-2">
             <LiveIndicator status={data.status} />
             <ViewerCount count={viewers} />
-            <Link href="/" target="_blank" className="btn btn-ghost px-2.5" title="Open public board">
+            <Link href="/auction" target="_blank" className="btn btn-ghost px-2.5" title="Open public board">
               <ExternalLink size={15} /> <span className="hidden text-xs sm:inline">Public</span>
             </Link>
             <Link href="/stage" target="_blank" className="btn btn-ghost px-2.5" title="Open stage mode">

@@ -197,6 +197,15 @@ export function sideName(m: Match, side: "home" | "away", teamById: Map<string, 
 
 // ───────────────────────────── Standings ─────────────────────────────
 
+export type TiebreakBy = "GD" | "H2H" | "PENS" | "LEVEL";
+
+export const TIEBREAK_NAMES: Record<TiebreakBy, string> = {
+  GD: "Goal difference",
+  H2H: "Head-to-head",
+  PENS: "Penalty shoot-out",
+  LEVEL: "Still level",
+};
+
 export interface StandingRow {
   team: Team;
   p: number;
@@ -209,51 +218,152 @@ export interface StandingRow {
   pts: number;
   form: ("W" | "D" | "L")[];
   live: boolean;
+  /** Head-to-head points / goal difference against the teams it is level with (pts and GD). */
+  h2hPts: number;
+  h2hGd: number;
+  /** How this team was separated from a team level on points (null = not level with anyone). */
+  tiebreak: TiebreakBy | null;
 }
 
-/** Group table from finished Group-stage matches. Ties: points, goal difference, goals for, name. */
-export function computeStandings(teams: Team[], matches: Match[]): StandingRow[] {
-  const rows = new Map<string, StandingRow>(
-    teams.map((t) => [t.id, { team: t, p: 0, w: 0, d: 0, l: 0, gf: 0, ga: 0, gd: 0, pts: 0, form: [], live: false }]),
-  );
-  const ordered = matches
-    .filter((m) => m.stage === "Group")
+export interface TieGroup {
+  teams: Team[];
+  pts: number;
+  /** Criteria that end up ordering this group ("LEVEL" = needs a shoot-out). */
+  decidedBy: TiebreakBy[];
+  /** Level after points, goal difference and head-to-head: a shoot-out decides. */
+  needsShootout: Team[][];
+}
+
+type Res = "W" | "D" | "L";
+
+function finishedGroup(matches: Match[]) {
+  return matches
+    .filter((m) => m.stage === "Group" && m.status === "finished" && m.home_team_id && m.away_team_id)
     .sort((a, b) => (a.kickoff_at ?? "").localeCompare(b.kickoff_at ?? "") || a.match_no - b.match_no);
-  for (const m of ordered) {
-    if (!m.home_team_id || !m.away_team_id) continue;
-    const h = rows.get(m.home_team_id);
-    const a = rows.get(m.away_team_id);
-    if (!h || !a) continue;
-    if (isActive(m)) {
-      h.live = true;
-      a.live = true;
+}
+
+/** Mini-league between the given teams only. */
+function headToHead(ids: Set<string>, played: Match[]) {
+  const t = new Map<string, { pts: number; gd: number }>([...ids].map((x) => [x, { pts: 0, gd: 0 }]));
+  for (const m of played) {
+    if (!ids.has(m.home_team_id!) || !ids.has(m.away_team_id!)) continue;
+    const h = t.get(m.home_team_id!)!;
+    const a = t.get(m.away_team_id!)!;
+    const d = m.home_score - m.away_score;
+    h.gd += d;
+    a.gd -= d;
+    if (d > 0) h.pts += 3;
+    else if (d < 0) a.pts += 3;
+    else {
+      h.pts += 1;
+      a.pts += 1;
     }
-    if (m.status !== "finished") continue;
-    h.p++;
-    a.p++;
-    h.gf += m.home_score;
-    h.ga += m.away_score;
-    a.gf += m.away_score;
-    a.ga += m.home_score;
-    const record = (r: StandingRow, res: "W" | "D" | "L") => {
-      if (res === "W") {
-        r.w++;
-        r.pts += 3;
-      } else if (res === "D") {
-        r.d++;
-        r.pts += 1;
-      } else {
-        r.l++;
-      }
-      r.form.push(res);
-    };
-    const diff = m.home_score - m.away_score;
-    record(h, diff > 0 ? "W" : diff < 0 ? "L" : "D");
-    record(a, diff < 0 ? "W" : diff > 0 ? "L" : "D");
   }
-  return [...rows.values()]
-    .map((r) => ({ ...r, gd: r.gf - r.ga, form: r.form.slice(-5) }))
-    .sort((x, y) => y.pts - x.pts || y.gd - x.gd || y.gf - x.gf || x.team.name.localeCompare(y.team.name));
+  return t;
+}
+
+/**
+ * Group table from finished Group-stage matches.
+ * Order: points → goal difference → head-to-head (points, then goal difference, between the level teams)
+ * → penalty shoot-out result (teams.tiebreak_rank) → still level.
+ */
+export function computeStandings(teams: Team[], matches: Match[]): StandingRow[] {
+  return computeTable(teams, matches).rows;
+}
+
+export function computeTable(teams: Team[], matches: Match[]): { rows: StandingRow[]; ties: TieGroup[] } {
+  const rows = new Map<string, StandingRow>(
+    teams.map((t) => [
+      t.id,
+      { team: t, p: 0, w: 0, d: 0, l: 0, gf: 0, ga: 0, gd: 0, pts: 0, form: [], live: false, h2hPts: 0, h2hGd: 0, tiebreak: null },
+    ]),
+  );
+  for (const m of matches) {
+    if (m.stage !== "Group" || !isActive(m)) continue;
+    for (const id of [m.home_team_id, m.away_team_id]) {
+      const r = id ? rows.get(id) : undefined;
+      if (r) r.live = true;
+    }
+  }
+  const played = finishedGroup(matches);
+  const record = (r: StandingRow, res: Res, gf: number, ga: number) => {
+    r.p++;
+    r.gf += gf;
+    r.ga += ga;
+    if (res === "W") {
+      r.w++;
+      r.pts += 3;
+    } else if (res === "D") {
+      r.d++;
+      r.pts += 1;
+    } else r.l++;
+    r.form.push(res);
+  };
+  for (const m of played) {
+    const h = rows.get(m.home_team_id!);
+    const a = rows.get(m.away_team_id!);
+    if (!h || !a) continue;
+    const diff = m.home_score - m.away_score;
+    record(h, diff > 0 ? "W" : diff < 0 ? "L" : "D", m.home_score, m.away_score);
+    record(a, diff < 0 ? "W" : diff > 0 ? "L" : "D", m.away_score, m.home_score);
+  }
+  const list = [...rows.values()].map((r) => ({ ...r, gd: r.gf - r.ga, form: r.form.slice(-5) }));
+
+  // 1) points, 2) goal difference
+  list.sort((x, y) => y.pts - x.pts || y.gd - x.gd);
+
+  // 3) head-to-head among teams level on points AND goal difference, 4) shoot-out rank
+  const out: StandingRow[] = [];
+  for (let i = 0; i < list.length; ) {
+    let j = i + 1;
+    while (j < list.length && list[j].pts === list[i].pts && list[j].gd === list[i].gd) j++;
+    const block = list.slice(i, j);
+    if (block.length > 1) {
+      const h2h = headToHead(new Set(block.map((r) => r.team.id)), played);
+      for (const r of block) {
+        r.h2hPts = h2h.get(r.team.id)!.pts;
+        r.h2hGd = h2h.get(r.team.id)!.gd;
+      }
+      const rank = (r: StandingRow) => r.team.tiebreak_rank ?? Number.MAX_SAFE_INTEGER;
+      block.sort((x, y) => y.h2hPts - x.h2hPts || y.h2hGd - x.h2hGd || rank(x) - rank(y) || x.team.name.localeCompare(y.team.name));
+    }
+    out.push(...block);
+    i = j;
+  }
+
+  // How each adjacent pair level on points was separated
+  const sep = (x: StandingRow, y: StandingRow): TiebreakBy | null => {
+    if (x.pts !== y.pts) return null;
+    if (x.gd !== y.gd) return "GD";
+    if (x.h2hPts !== y.h2hPts || x.h2hGd !== y.h2hGd) return "H2H";
+    if (x.team.tiebreak_rank != null && y.team.tiebreak_rank != null && x.team.tiebreak_rank !== y.team.tiebreak_rank) return "PENS";
+    return "LEVEL";
+  };
+  out.forEach((r, i) => {
+    r.tiebreak = (i < out.length - 1 && sep(r, out[i + 1])) || (i > 0 && sep(out[i - 1], r)) || null;
+  });
+
+  // Groups level on points (for the explainer and the shoot-out picker)
+  const ties: TieGroup[] = [];
+  for (let i = 0; i < out.length; ) {
+    let j = i + 1;
+    while (j < out.length && out[j].pts === out[i].pts) j++;
+    const g = out.slice(i, j);
+    if (g.length > 1 && g.some((r) => r.p > 0)) {
+      const decidedBy = new Set<TiebreakBy>();
+      for (let k = 0; k + 1 < g.length; k++) decidedBy.add(sep(g[k], g[k + 1])!);
+      const needsShootout: Team[][] = [];
+      for (let k = 0; k < g.length; ) {
+        let e = k + 1;
+        while (e < g.length && g[e].gd === g[k].gd && g[e].h2hPts === g[k].h2hPts && g[e].h2hGd === g[k].h2hGd) e++;
+        if (e - k > 1) needsShootout.push(g.slice(k, e).map((r) => r.team));
+        k = e;
+      }
+      ties.push({ teams: g.map((r) => r.team), pts: g[0].pts, decidedBy: [...decidedBy], needsShootout });
+    }
+    i = j;
+  }
+  return { rows: out, ties };
 }
 
 // ───────────────────────────── Fixture generator ─────────────────────────────

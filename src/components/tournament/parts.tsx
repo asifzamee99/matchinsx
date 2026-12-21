@@ -1,9 +1,10 @@
 "use client";
 
 import { ArrowDownLeft, ArrowUpRight, Flag, Goal, MessageSquare, Repeat, Square, Timer, Whistle } from "lucide-react";
+import { createContext, useContext } from "react";
 import { TeamBadge } from "@/components/ui/TeamBadge";
 import { cn } from "@/lib/format";
-import type { Team } from "@/lib/types";
+import type { Player, Team } from "@/lib/types";
 import {
   elapsedSec,
   eventMinuteLabel,
@@ -14,6 +15,60 @@ import {
   type Match,
   type MatchEvent,
 } from "@/lib/tournament";
+
+// ───────────────────────────── roster (jersey numbers, captains) ─────────────────────────────
+
+export interface Roster {
+  playerById: Map<string, Player>;
+  captainIds: Set<string>;
+}
+export const RosterContext = createContext<Roster>({ playerById: new Map(), captainIds: new Set() });
+export const useRoster = () => useContext(RosterContext);
+
+/** "#10 Name" for selects and plain text. */
+export function playerLabel(p: Pick<Player, "name" | "jersey_no"> | null | undefined, fallback = "Player"): string {
+  if (!p) return fallback;
+  return p.jersey_no != null ? `#${p.jersey_no} ${p.name}` : p.name;
+}
+
+export function JerseyNo({ n, className }: { n: number | null | undefined; className?: string }) {
+  return (
+    <span
+      className={cn(
+        "num inline-flex h-6 min-w-[1.75rem] shrink-0 items-center justify-center rounded-md border border-steel-500/50 bg-navy-950/70 px-1 text-xs font-bold text-white",
+        n == null && "border-dashed text-steel-500",
+        className,
+      )}
+      title={n == null ? "No jersey number yet" : `Jersey #${n}`}
+    >
+      {n ?? "–"}
+    </span>
+  );
+}
+
+export function CaptainBadge({ className }: { className?: string }) {
+  return (
+    <span
+      className={cn("inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-gold-accent text-[9px] font-extrabold text-navy-950", className)}
+      title="Captain"
+    >
+      C
+    </span>
+  );
+}
+
+/** Name with captain mark, looked up from the roster. */
+export function PlayerName({ id, name, withNo }: { id: string | null; name: string | null; withNo?: boolean }) {
+  const { playerById, captainIds } = useRoster();
+  const p = id ? playerById.get(id) : undefined;
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1">
+      {withNo && p?.jersey_no != null && <span className="num text-steel-400">#{p.jersey_no}</span>}
+      <span className="truncate">{p?.name ?? name ?? "Player"}</span>
+      {id && captainIds.has(id) && <CaptainBadge />}
+    </span>
+  );
+}
 
 export function TierChip({ tier, className }: { tier: string; className?: string }) {
   const key = (tier || "").trim().toUpperCase();
@@ -195,11 +250,11 @@ export function EventText({ e }: { e: MatchEvent }) {
       <span className="min-w-0">
         <span className="inline-flex items-center gap-0.5 text-green-300">
           <ArrowUpRight size={12} />
-          {e.player_name}
+          <PlayerName id={e.player_id} name={e.player_name} withNo />
         </span>{" "}
         <span className="inline-flex items-center gap-0.5 text-rose-300/90">
           <ArrowDownLeft size={12} />
-          {e.related_player_name}
+          <PlayerName id={e.related_player_id} name={e.related_player_name} withNo />
         </span>
       </span>
     );
@@ -207,10 +262,15 @@ export function EventText({ e }: { e: MatchEvent }) {
   if (e.type === "GOAL" || e.type === "PENALTY_GOAL" || e.type === "OWN_GOAL") {
     return (
       <span className="min-w-0">
-        <span className="font-semibold text-white">{e.player_name ?? "Goal"}</span>
+        <span className="font-semibold text-white">{e.player_id ? <PlayerName id={e.player_id} name={e.player_name} withNo /> : "Goal"}</span>
         {e.type === "PENALTY_GOAL" && <span className="text-steel-400"> (pen)</span>}
         {e.type === "OWN_GOAL" && <span className="text-rose-300"> (o.g.)</span>}
-        {e.related_player_name && <span className="text-steel-400"> · assist {e.related_player_name}</span>}
+        {e.related_player_id && (
+          <span className="text-steel-400">
+            {" "}
+            · assist <PlayerName id={e.related_player_id} name={e.related_player_name} withNo />
+          </span>
+        )}
         {e.note && <span className="text-steel-400"> · {e.note}</span>}
       </span>
     );
@@ -218,7 +278,9 @@ export function EventText({ e }: { e: MatchEvent }) {
   if (e.type === "YELLOW" || e.type === "RED") {
     return (
       <span className="min-w-0">
-        <span className="font-semibold text-white">{e.player_name}</span>
+        <span className="font-semibold text-white">
+          <PlayerName id={e.player_id} name={e.player_name} withNo />
+        </span>
         {e.note && <span className="text-steel-400"> · {e.note}</span>}
       </span>
     );

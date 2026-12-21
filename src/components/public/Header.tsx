@@ -1,6 +1,6 @@
 /* eslint-disable @next/next/no-img-element -- static brand logo */
 import Link from "next/link";
-import { Lock, MonitorPlay } from "lucide-react";
+import { Lock, MonitorPlay, Trophy } from "lucide-react";
 import type { ConnectionStatus } from "@/hooks/useAuctionData";
 import { LiveIndicator } from "@/components/ui/LiveIndicator";
 import { ViewerCount } from "@/components/ui/ViewerCount";
@@ -32,13 +32,16 @@ export function Header({ status, viewers }: { status: ConnectionStatus; viewers:
   return (
     <header className="sticky top-0 z-30 border-b border-steel-600/30 bg-abyss/80 backdrop-blur-md">
       <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-2 px-3 py-3 sm:gap-3 sm:px-6">
-        <Link href="/" aria-label="Home" className="min-w-0">
+        <Link href="/auction" aria-label="Auction board" className="min-w-0">
           <Logo textFrom="sm" />
         </Link>
         <div className="flex items-center gap-2">
           <LiveIndicator status={status} />
           <ViewerCount count={viewers} />
           <SoundToggle />
+          <Link href="/tournament" className="btn" title="Live scores, fixtures and table">
+            <Trophy size={16} /> <span className="hidden sm:inline">Match Centre</span>
+          </Link>
           <Link href="/stage" className="btn hidden sm:inline-flex" title="Open Stage / Big Screen mode">
             <MonitorPlay size={16} /> Stage Mode
           </Link>

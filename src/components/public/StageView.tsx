@@ -57,7 +57,7 @@ export function StageView() {
             {fullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
           </button>
           {!fullscreen && (
-            <Link href="/" className="btn btn-ghost px-2" title="Back to dashboard">
+            <Link href="/auction" className="btn btn-ghost px-2" title="Back to dashboard">
               <ArrowLeft size={18} />
             </Link>
           )}

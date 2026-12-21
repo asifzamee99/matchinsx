@@ -19,7 +19,7 @@ import { sideName, type Match } from "@/lib/tournament";
 import type { Team } from "@/lib/types";
 import { MatchCentre } from "./MatchCentre";
 import { FixtureList, SquadBoard, StandingsTable, TopScorers, UpdatesFeed } from "./Boards";
-import { Countdown, kickoffDay, kickoffTime, TeamLine } from "./parts";
+import { Countdown, kickoffDay, kickoffTime, RosterContext, TeamLine } from "./parts";
 import { GoalFlash } from "./GoalFlash";
 
 export function MatchCentreHeader({ status, right }: { status: ConnectionStatus; right?: ReactNode }) {
@@ -81,15 +81,17 @@ export function TournamentDashboard() {
   }, [stats.active, liveSel]);
 
   const played = stats.finished.length;
+  const roster = useMemo(() => ({ playerById: stats.playerById, captainIds: stats.captainIds }), [stats.playerById, stats.captainIds]);
 
   return (
+    <RosterContext.Provider value={roster}>
     <div className="min-h-screen pb-16">
       <MatchCentreHeader
         status={status}
         right={
           <>
             <SoundToggle />
-            <Link href="/" className="btn hidden sm:inline-flex" title="Back to the auction board">
+            <Link href="/auction" className="btn hidden sm:inline-flex" title="Auction results board">
               <Gavel size={15} /> Auction board
             </Link>
             <Link href="/tournament/control" className="btn btn-ghost px-2.5 text-steel-400" title="Match control (admin)">
@@ -107,7 +109,7 @@ export function TournamentDashboard() {
               {n.label}
             </a>
           ))}
-          <Link href="/" className="chip gap-1.5 px-3 py-1 text-[11px] sm:hidden">
+          <Link href="/auction" className="chip gap-1.5 px-3 py-1 text-[11px] sm:hidden">
             <Gavel size={14} /> Auction
           </Link>
         </div>
@@ -157,7 +159,7 @@ export function TournamentDashboard() {
 
         <div id="table" className="grid scroll-mt-28 grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
           <Section icon={<ListOrdered size={16} />} title="Points table">
-            <StandingsTable rows={stats.standings} />
+            <StandingsTable rows={stats.standings} ties={stats.ties} />
           </Section>
           <Section icon={<Trophy size={16} />} title="Golden boot">
             <div className="panel p-3">
@@ -181,6 +183,7 @@ export function TournamentDashboard() {
       </Modal>
       <GoalFlash events={events} matches={matches} teamById={stats.teamById} ready={!loading} />
     </div>
+    </RosterContext.Provider>
   );
 }
 

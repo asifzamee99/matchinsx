@@ -15,14 +15,16 @@ import {
   SkipForward,
   Square,
   Trash2,
+  Undo2,
   Users,
+  X,
 } from "lucide-react";
 import { TeamBadge } from "@/components/ui/TeamBadge";
 import { cn } from "@/lib/format";
 import type { Player, Team } from "@/lib/types";
 import { isGoalkeeper, sideName, squadOf, tierRank, type Match, type MatchEvent } from "@/lib/tournament";
-import type { TournamentStats } from "@/hooks/useTournamentData";
-import { EventMinute, EventText, eventMeta, MatchClock, ScoreBox, TierChip } from "../parts";
+import type { TournamentStats, UndoPoint } from "@/hooks/useTournamentData";
+import { CaptainBadge, EventMinute, EventText, eventMeta, JerseyNo, MatchClock, playerLabel, ScoreBox, TierChip } from "../parts";
 import { Field, MatchForm } from "./Forms";
 import type { Runner } from "./ControlPanel";
 
@@ -34,9 +36,10 @@ interface Props {
   now: number;
   run: Runner;
   busy: boolean;
+  undo: UndoPoint[];
 }
 
-export function MatchControl({ match, players, teams, stats, now, run, busy }: Props) {
+export function MatchControl({ match, players, teams, stats, now, run, busy, undo }: Props) {
   const events = useMemo(() => stats.eventsByMatch.get(match.id) ?? [], [stats.eventsByMatch, match.id]);
   const home = match.home_team_id ? stats.teamById.get(match.home_team_id) : undefined;
   const away = match.away_team_id ? stats.teamById.get(match.away_team_id) : undefined;
@@ -148,7 +151,12 @@ export function MatchControl({ match, players, teams, stats, now, run, busy }: P
         </div>
 
         {(match.period === 5 || match.home_pens != null) && <PensEditor match={match} run={run} busy={busy} />}
+
+        <UndoResetBar match={match} undo={undo} run={run} busy={busy} onReset={() => clock("reset", {}, "Match reset to its starting state. Undo brings it back.")} />
       </div>
+
+      {/* Big goal buttons for the two teams playing */}
+      <GoalPad match={match} home={home} away={away} players={players} run={run} busy={busy} />
 
       {/* Per-team actions */}
       <div className="grid gap-4 xl:grid-cols-2">
@@ -191,7 +199,6 @@ export function MatchControl({ match, players, teams, stats, now, run, busy }: P
         {showSettings && (
           <div className="mt-4 space-y-4">
             <MatchForm match={match} teams={teams} run={run} busy={busy} />
-            {match.status !== "scheduled" && <ResetMatch onReset={() => clock("reset", {}, "Match reset to scheduled.")} busy={busy} />}
           </div>
         )}
       </div>
@@ -226,25 +233,186 @@ function PensEditor({ match, run, busy }: { match: Match; run: Runner; busy: boo
   );
 }
 
-function ResetMatch({ onReset, busy }: { onReset: () => void; busy: boolean }) {
+function UndoResetBar({ match, undo, run, busy, onReset }: { match: Match; undo: UndoPoint[]; run: Runner; busy: boolean; onReset: () => void }) {
   const [sure, setSure] = useState(false);
+  const last = undo[undo.length - 1];
+  const pristine = match.status === "scheduled" && match.home_lineup.length === 0 && match.away_lineup.length === 0;
   return (
-    <div className="rounded-lg border border-danger/40 bg-danger/5 p-3 text-sm">
-      <p className="mb-2 text-rose-200">Reset puts the match back to “scheduled”: score 0–0, clock cleared and every event deleted.</p>
+    <div className="mt-4 flex flex-wrap items-center justify-center gap-2 border-t border-steel-600/30 pt-4">
+      <button
+        className="btn"
+        disabled={busy || !last}
+        onClick={() => run({ action: "undo", matchId: match.id }, last ? `Undone: ${last.label}.` : undefined)}
+        title={last ? `Undo: ${last.label}` : "Nothing to undo yet"}
+      >
+        <Undo2 size={15} /> {last ? `Undo: ${last.label}` : "Undo"}
+        {undo.length > 1 && <span className="chip ml-1 px-1.5 text-[9px]">{undo.length}</span>}
+      </button>
       {sure ? (
-        <div className="flex gap-2">
-          <button className="btn btn-danger" disabled={busy} onClick={onReset}>
-            Yes, reset
+        <span className="flex flex-wrap items-center gap-2 rounded-lg border border-danger/40 bg-danger/5 px-3 py-1.5 text-sm">
+          <span className="text-rose-200">Back to 0–0, clock, events and line-ups cleared?</span>
+          <button
+            className="btn btn-danger px-2.5 text-xs"
+            disabled={busy}
+            onClick={() => {
+              onReset();
+              setSure(false);
+            }}
+          >
+            Yes, reset match
           </button>
-          <button className="btn btn-ghost" onClick={() => setSure(false)}>
+          <button className="btn btn-ghost px-2 text-xs" onClick={() => setSure(false)}>
             Cancel
           </button>
-        </div>
+        </span>
       ) : (
-        <button className="btn btn-danger" onClick={() => setSure(true)}>
-          <RotateCcw size={15} /> Reset match
+        <button className="btn text-rose-200" disabled={busy || pristine} onClick={() => setSure(true)}>
+          <RotateCcw size={15} /> Reset this match
         </button>
       )}
+    </div>
+  );
+}
+
+/** Tap the scoring team, then tap the player (number + name). */
+function GoalPad({
+  match,
+  home,
+  away,
+  players,
+  run,
+  busy,
+}: {
+  match: Match;
+  home: Team | undefined;
+  away: Team | undefined;
+  players: Player[];
+  run: Runner;
+  busy: boolean;
+}) {
+  const [side, setSide] = useState<"home" | "away" | null>(null);
+  const [own, setOwn] = useState(false);
+  const [pen, setPen] = useState(false);
+  const live = match.status === "live" && match.period >= 1 && match.period <= 4;
+  if (!home || !away) return null;
+
+  const scoring = side === "home" ? home : side === "away" ? away : undefined;
+  const pickFrom = own ? (side === "home" ? away : home) : scoring;
+  const pickLineup = own ? (side === "home" ? match.away_lineup : match.home_lineup) : side === "home" ? match.home_lineup : match.away_lineup;
+  const close = () => {
+    setSide(null);
+    setOwn(false);
+    setPen(false);
+  };
+  const record = async (playerId: string | null) => {
+    if (!scoring) return;
+    const type = own ? "OWN_GOAL" : pen ? "PENALTY_GOAL" : "GOAL";
+    const ok = await run({ action: "event", matchId: match.id, type, teamId: scoring.id, playerId }, `GOAL for ${scoring.name}!`);
+    if (ok) close();
+  };
+
+  const big = (t: Team, s: "home" | "away") => (
+    <button
+      key={s}
+      disabled={busy || !live}
+      onClick={() => {
+        setSide(s);
+        setOwn(false);
+        setPen(false);
+      }}
+      className={cn(
+        "flex min-h-[96px] flex-1 items-center justify-center gap-3 rounded-2xl border-2 px-4 py-4 text-left transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40",
+        side === s ? "ring-4 ring-cyan-accent/60" : "",
+      )}
+      style={{ borderColor: t.dark ? "#cbd6e8" : t.fill, background: `${t.dark ? "#cbd6e8" : t.fill}22` }}
+    >
+      <TeamBadge team={t} size={52} />
+      <span className="min-w-0">
+        <span className="display block text-3xl font-extrabold uppercase leading-none text-white sm:text-4xl">Goal</span>
+        <span className="block truncate text-sm font-semibold text-steel-200">{t.name}</span>
+      </span>
+    </button>
+  );
+
+  return (
+    <div className="panel p-4">
+      <div className="flex flex-col gap-3 sm:flex-row">
+        {big(home, "home")}
+        {big(away, "away")}
+      </div>
+      {!live && <p className="mt-2 text-center text-xs text-steel-400">Goal buttons work while the match is live (after kick-off, not during breaks).</p>}
+
+      {scoring && pickFrom && (
+        <div className="mt-4 rounded-xl border border-cyan-accent/40 bg-abyss/50 p-3">
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <span className="text-sm text-steel-200">
+              Who scored for <span className="font-bold text-white">{scoring.name}</span>?
+            </span>
+            <label className={cn("chip cursor-pointer gap-1.5 px-2.5 py-1 normal-case tracking-normal", pen && "border-cyan-accent text-cyan-200")}>
+              <input type="checkbox" checked={pen} disabled={own} onChange={(e) => setPen(e.target.checked)} /> Penalty
+            </label>
+            <label className={cn("chip cursor-pointer gap-1.5 px-2.5 py-1 normal-case tracking-normal", own && "border-rose-400 text-rose-200")}>
+              <input
+                type="checkbox"
+                checked={own}
+                onChange={(e) => {
+                  setOwn(e.target.checked);
+                  setPen(false);
+                }}
+              />{" "}
+              Own goal (by {(side === "home" ? away : home).name})
+            </label>
+            <button className="btn btn-ghost ml-auto px-2" onClick={close} title="Cancel">
+              <X size={16} />
+            </button>
+          </div>
+          <PlayerGrid team={pickFrom} lineup={pickLineup} players={players} onPick={(id) => void record(id)} busy={busy} />
+          {!own && (
+            <button className="btn mt-2 w-full text-xs" disabled={busy} onClick={() => void record(null)}>
+              Not sure who scored: record the goal without a name
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PlayerGrid({ team, lineup, players, onPick, busy }: { team: Team; lineup: string[]; players: Player[]; onPick: (id: string) => void; busy: boolean }) {
+  const squad = squadOf(players, team.id);
+  const onField = new Set(lineup);
+  const byNo = (a: Player, b: Player) => (a.jersey_no ?? 1000) - (b.jersey_no ?? 1000) || a.name.localeCompare(b.name);
+  const pitch = squad.filter((p) => onField.has(p.id)).sort(byNo);
+  const bench = squad.filter((p) => !onField.has(p.id)).sort(byNo);
+  const tile = (p: Player, dim?: boolean) => (
+    <button
+      key={p.id}
+      disabled={busy}
+      onClick={() => onPick(p.id)}
+      className={cn(
+        "flex items-center gap-2 rounded-xl border px-2.5 py-2 text-left transition active:scale-[0.97]",
+        dim ? "border-steel-600/40 bg-navy-950/40 opacity-70" : "border-steel-500/60 bg-navy-800/70 hover:border-cyan-accent",
+      )}
+    >
+      <span className="num display flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-abyss text-xl font-extrabold text-white">
+        {p.jersey_no ?? "–"}
+      </span>
+      <span className="min-w-0 text-sm leading-tight text-white">
+        <span className="line-clamp-2">{p.name}</span>
+        {team.captain_id === p.id && <CaptainBadge className="mt-0.5" />}
+      </span>
+    </button>
+  );
+  return (
+    <div className="space-y-2">
+      {pitch.length > 0 && (
+        <>
+          <div className="panel-title text-[11px]">On the pitch</div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">{pitch.map((p) => tile(p))}</div>
+        </>
+      )}
+      <div className="panel-title text-[11px]">{pitch.length ? "Bench" : "Squad (no line-up set)"}</div>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">{bench.map((p) => tile(p, pitch.length > 0))}</div>
     </div>
   );
 }
@@ -328,7 +496,7 @@ function TeamDesk({
       .map((p) => (
         <option key={p.id} value={p.id}>
           {f.has(p.id) ? "● " : ""}
-          {p.name} ({p.category} · {p.position})
+          {playerLabel(p)} ({p.category} · {p.position})
         </option>
       ));
   };
@@ -431,7 +599,7 @@ function TeamDesk({
                 .filter((p) => onField.has(p.id))
                 .map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.name} ({p.category})
+                    {playerLabel(p)} ({p.category})
                   </option>
                 ))}
             </select>
@@ -439,7 +607,7 @@ function TeamDesk({
               <option value="">↑ On (bench)</option>
               {bench.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} ({p.category} · {p.position})
+                  {playerLabel(p)} ({p.category} · {p.position})
                 </option>
               ))}
             </select>
@@ -504,8 +672,10 @@ function TeamDesk({
                         onChange={(e) => setDraft((d) => (e.target.checked ? [...d, p.id] : d.filter((x) => x !== p.id)))}
                       />
                     )}
-                    <TierChip tier={p.category} />
+                    <JerseyNo n={p.jersey_no} />
                     <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                    {team.captain_id === p.id && <CaptainBadge />}
+                    <TierChip tier={p.category} />
                     <span className="shrink-0 text-[11px] text-steel-500">{p.position}</span>
                   </label>
                 </li>

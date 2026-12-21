@@ -7,7 +7,7 @@ import { cn } from "@/lib/format";
 import type { Player, Team } from "@/lib/types";
 import { isGoalkeeper, sideName, squadOf, tierRank, type Match, type MatchEvent } from "@/lib/tournament";
 import type { TournamentStats } from "@/hooks/useTournamentData";
-import { EventMinute, EventText, eventMeta, kickoffDay, kickoffTime, MatchClock, ScoreBox, TierChip } from "./parts";
+import { CaptainBadge, EventMinute, EventText, eventMeta, JerseyNo, kickoffDay, kickoffTime, MatchClock, PlayerName, ScoreBox, TierChip } from "./parts";
 
 interface Props {
   match: Match;
@@ -131,7 +131,7 @@ function SideHeader({
           {goals.map((g) => (
             <li key={g.id} className="flex min-w-0 items-center justify-center gap-1">
               <Goal size={11} className="hidden shrink-0 text-green-300 sm:block" />
-              <span className="min-w-0 truncate">{g.player_name ?? "Goal"}</span>
+              <span className="min-w-0 truncate">{g.player_id ? <PlayerName id={g.player_id} name={g.player_name} withNo /> : "Goal"}</span>
               {g.type === "PENALTY_GOAL" && <span className="text-steel-500">(p)</span>}
               {g.type === "OWN_GOAL" && <span className="text-rose-300">(og)</span>}
               <EventMinute match={match} e={g} className="text-[11px]" />
@@ -240,8 +240,12 @@ export function LineupColumn({
 
   const row = (p: Player, dim?: boolean) => (
     <li key={p.id} className={cn("flex items-center gap-2 rounded-md px-2 py-1.5 text-sm", dim ? "text-steel-400" : "bg-navy-950/50 text-white")}>
-      <TierChip tier={p.category} />
-      <span className="min-w-0 flex-1 truncate">{p.name}</span>
+      <JerseyNo n={p.jersey_no} className={dim ? "opacity-70" : ""} />
+      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+        <span className="truncate">{p.name}</span>
+        {team.captain_id === p.id && <CaptainBadge />}
+      </span>
+      <TierChip tier={p.category} className="hidden sm:inline-flex" />
       <span className="hidden shrink-0 text-[11px] text-steel-400 sm:inline">{p.position}</span>
       {marks(p)}
     </li>

@@ -1,27 +1,28 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useState } from "react";
-import { CalendarDays, Eye, LogOut, Plus, Wand2 } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
+import { CalendarDays, Eye, ListOrdered, LogOut, Plus, RotateCcw, Shirt, Wand2 } from "lucide-react";
 import { adminFetch } from "@/lib/admin-client";
 import { cn } from "@/lib/format";
 import { useNow, useTournamentData, useTournamentStats } from "@/hooks/useTournamentData";
 import { isActive, sideName } from "@/lib/tournament";
 import { DataError } from "@/components/ui/DataError";
 import { MatchCentreHeader } from "../TournamentDashboard";
-import { kickoffDay, kickoffTime, StatusPill } from "../parts";
+import { kickoffDay, kickoffTime, RosterContext, StatusPill } from "../parts";
 import { MatchControl } from "./MatchControl";
 import { FixtureTools, MatchForm } from "./Forms";
+import { ResetTournament, SquadManager, TiebreakManager } from "./Manage";
 
 export type Runner = (body: Record<string, unknown>, okMsg?: string) => Promise<boolean>;
 
 export function ControlPanel({ onLogout }: { onLogout: () => void }) {
-  const data = useTournamentData();
+  const data = useTournamentData({ withUndo: true });
   const stats = useTournamentStats(data);
   const now = useNow(1000);
-  const { teams, players, matches, status, error } = data;
+  const { teams, players, matches, undo, status, error } = data;
   const [selId, setSelId] = useState<string | null>(null);
-  const [mode, setMode] = useState<"match" | "generator" | "new">("match");
+  const [mode, setMode] = useState<"match" | "generator" | "new" | "squads" | "table" | "reset">("match");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
@@ -51,10 +52,13 @@ export function ControlPanel({ onLogout }: { onLogout: () => void }) {
     onLogout();
   }
 
+  const roster = useMemo(() => ({ playerById: stats.playerById, captainIds: stats.captainIds }), [stats.playerById, stats.captainIds]);
+
   const days = new Map<string, typeof matches>();
   for (const m of matches) days.set(kickoffDay(m.kickoff_at), [...(days.get(kickoffDay(m.kickoff_at)) ?? []), m]);
 
   return (
+    <RosterContext.Provider value={roster}>
     <div className="min-h-screen pb-16">
       <MatchCentreHeader
         status={status}
@@ -80,6 +84,15 @@ export function ControlPanel({ onLogout }: { onLogout: () => void }) {
               </button>
               <button className={cn("btn text-xs", mode === "new" && "border-cyan-accent")} onClick={() => setMode("new")}>
                 <Plus size={14} /> New match
+              </button>
+              <button className={cn("btn text-xs", mode === "squads" && "border-cyan-accent")} onClick={() => setMode("squads")}>
+                <Shirt size={14} /> Squads
+              </button>
+              <button className={cn("btn text-xs", mode === "table" && "border-cyan-accent")} onClick={() => setMode("table")}>
+                <ListOrdered size={14} /> Table
+              </button>
+              <button className={cn("btn col-span-2 text-xs text-rose-200", mode === "reset" && "border-danger")} onClick={() => setMode("reset")}>
+                <RotateCcw size={14} /> Reset tournament
               </button>
             </div>
           </div>
@@ -141,9 +154,22 @@ export function ControlPanel({ onLogout }: { onLogout: () => void }) {
               <MatchForm teams={teams} run={run} busy={busy} />
             </div>
           )}
+          {mode === "squads" && <SquadManager teams={teams} players={players} run={run} busy={busy} />}
+          {mode === "table" && <TiebreakManager stats={stats} run={run} busy={busy} />}
+          {mode === "reset" && <ResetTournament matches={matches} run={run} busy={busy} />}
           {mode === "match" &&
             (selected ? (
-              <MatchControl key={selected.id} match={selected} players={players} teams={teams} stats={stats} now={now} run={run} busy={busy} />
+              <MatchControl
+                key={selected.id}
+                match={selected}
+                players={players}
+                teams={teams}
+                stats={stats}
+                now={now}
+                run={run}
+                busy={busy}
+                undo={undo.filter((u) => u.match_id === selected.id)}
+              />
             ) : (
               <div className="panel p-8 text-center text-sm text-steel-400">Pick a match on the left, or generate the fixtures.</div>
             ))}
@@ -162,5 +188,6 @@ export function ControlPanel({ onLogout }: { onLogout: () => void }) {
         </div>
       )}
     </div>
+    </RosterContext.Provider>
   );
 }

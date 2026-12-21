@@ -10,6 +10,9 @@ export interface Team {
   budget_spent: number;
   budget_remaining: number;
   created_at: string;
+  /** Match Centre: team captain (players.id) and penalty shoot-out tie-break order (1 = wins the tie). */
+  captain_id?: string | null;
+  tiebreak_rank?: number | null;
   /** Added client-side by brandTeam(): true team colour, crest image, confetti palette. */
   fill?: string;
   dark?: boolean;
@@ -33,6 +36,8 @@ export interface Player {
   sold_at: string | null;
   created_at: string;
   updated_at: string;
+  /** Match Centre: shirt number. */
+  jersey_no?: number | null;
 }
 
 export interface AuctionState {

@@ -6,13 +6,22 @@ import { getBrowserSupabase } from "@/lib/supabase-browser";
 import { brandTeam } from "@/lib/brand";
 import type { Player, Team } from "@/lib/types";
 import type { ConnectionStatus } from "./useAuctionData";
-import { computeStandings, type Match, type MatchEvent } from "@/lib/tournament";
+import { computeTable, type Match, type MatchEvent } from "@/lib/tournament";
+
+export interface UndoPoint {
+  id: number;
+  match_id: string;
+  label: string;
+  created_at: string;
+}
 
 export interface TournamentData {
   teams: Team[];
   players: Player[];
   matches: Match[];
   events: MatchEvent[];
+  /** Undo history (control panel only). */
+  undo: UndoPoint[];
   status: ConnectionStatus;
   loading: boolean;
   error: string | null;
@@ -39,11 +48,12 @@ const byKickoff = (a: Match, b: Match) =>
  * Match Centre data: teams + sold players (squads & tiers, straight from the auction) plus
  * fixtures and match events, all kept live with Supabase Realtime. Read-only (anon key).
  */
-export function useTournamentData(): TournamentData {
+export function useTournamentData({ withUndo = false }: { withUndo?: boolean } = {}): TournamentData {
   const [teams, setTeams] = useState<Team[]>([]);
   const [players, setPlayers] = useState<Player[]>([]);
   const [matches, setMatches] = useState<Match[]>([]);
   const [events, setEvents] = useState<MatchEvent[]>([]);
+  const [undo, setUndo] = useState<UndoPoint[]>([]);
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -52,11 +62,14 @@ export function useTournamentData(): TournamentData {
   const refresh = useCallback(async () => {
     const sb = getBrowserSupabase();
     if (!sb) return;
-    const [t, p, m, e] = await Promise.all([
+    const [t, p, m, e, u] = await Promise.all([
       sb.from("teams").select("*").order("sort_order"),
       sb.from("players").select("*").eq("status", "sold").order("name"),
       sb.from("matches").select("*"),
       sb.from("match_events").select("*").order("id"),
+      withUndo
+        ? sb.from("match_undo").select("id,match_id,label,created_at").order("id")
+        : Promise.resolve({ data: [] as UndoPoint[], error: null }),
     ]);
     const err = t.error ?? p.error ?? m.error ?? e.error;
     if (err) {
@@ -67,9 +80,11 @@ export function useTournamentData(): TournamentData {
       setPlayers((p.data ?? []) as Player[]);
       setMatches(((m.data ?? []) as Match[]).sort(byKickoff));
       setEvents((e.data ?? []) as MatchEvent[]);
+      // Undo history needs supabase/update-2-…sql; without it the rest still works.
+      setUndo(u.error ? [] : ((u.data ?? []) as UndoPoint[]));
     }
     setLoading(false);
-  }, []);
+  }, [withUndo]);
 
   useEffect(() => {
     const sb = getBrowserSupabase();
@@ -97,8 +112,20 @@ export function useTournamentData(): TournamentData {
       )
       .on("postgres_changes", { event: "*", schema: "public", table: "players" }, (p) =>
         setPlayers((prev) => apply<Player>(prev, p).filter((x) => x.status === "sold")),
-      )
-      .subscribe((s) => {
+      );
+    // Only the control panel listens to undo history (the table arrives with update-2.sql).
+    const live = withUndo
+      ? channel
+      .on("postgres_changes", { event: "*", schema: "public", table: "match_undo" }, (p) => {
+        setUndo((prev) =>
+          apply<UndoPoint>(
+            prev,
+            p.eventType === "DELETE" ? p : ({ ...p, new: { ...(p.new as object), match_row: undefined, events: undefined } } as typeof p),
+          ).sort((a, b) => a.id - b.id),
+        );
+      })
+      : channel;
+    live.subscribe((s) => {
         if (s === "SUBSCRIBED") {
           if (wasLive.current) void refresh();
           wasLive.current = true;
@@ -121,9 +148,9 @@ export function useTournamentData(): TournamentData {
       window.removeEventListener("inx-admin-mutated", onOnline);
       void sb.removeChannel(channel);
     };
-  }, [refresh]);
+  }, [refresh, withUndo]);
 
-  return { teams, players, matches, events, status, loading, error, refresh };
+  return { teams, players, matches, events, undo, status, loading, error, refresh };
 }
 
 /** Derived lookups shared by the public dashboard and the control panel. */
@@ -141,7 +168,8 @@ export function useTournamentStats(d: Pick<TournamentData, "teams" | "players" |
     const active = matches.filter((m) => m.status === "live" || m.status === "break");
     const upcoming = matches.filter((m) => m.status === "scheduled");
     const finished = matches.filter((m) => m.status === "finished");
-    const standings = computeStandings(teams, matches);
+    const { rows: standings, ties } = computeTable(teams, matches);
+    const captainIds = new Set(teams.map((t) => t.captain_id).filter((x): x is string => Boolean(x)));
 
     const scorers = new Map<string, { id: string; name: string; teamId: string | null; goals: number }>();
     for (const e of events) {
@@ -158,7 +186,7 @@ export function useTournamentStats(d: Pick<TournamentData, "teams" | "players" |
     const topScorers = [...scorers.values()].sort((a, b) => b.goals - a.goals || a.name.localeCompare(b.name));
     const totalGoals = finished.concat(active).reduce((s, m) => s + m.home_score + m.away_score, 0);
 
-    return { teamById, playerById, eventsByMatch, active, upcoming, finished, standings, topScorers, totalGoals };
+    return { teamById, playerById, captainIds, eventsByMatch, active, upcoming, finished, standings, ties, topScorers, totalGoals };
   }, [teams, players, matches, events]);
 }
 

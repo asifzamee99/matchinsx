@@ -277,6 +277,8 @@ async function clock(b: Body) {
         away_score: 0,
         home_pens: null,
         away_pens: null,
+        home_lineup: [],
+        away_lineup: [],
       });
       return;
     default:
@@ -403,8 +405,206 @@ async function setPens(b: Body) {
   await patchMatch(m.id, { home_pens: hp, away_pens: ap });
 }
 
+// ───────────────────────────── undo history ─────────────────────────────
+
+const UNDO_KEEP = 60;
+const RESTORE_SKIP = new Set(["id", "created_at", "updated_at"]);
+
+const CLOCK_LABELS: Record<string, string> = {
+  start: "Kick-off",
+  pause: "Pause clock",
+  resume: "Resume clock",
+  end_period: "End of period",
+  next_period: "Restart",
+  penalties: "Penalty shoot-out",
+  full_time: "Full-time",
+  reopen: "Reopen match",
+  adjust: "Clock correction",
+  added: "Added time",
+  postpone: "Postpone",
+  reschedule: "Reschedule",
+  reset: "Reset match",
+};
+const EVENT_LABELS: Record<string, string> = {
+  GOAL: "Goal",
+  PENALTY_GOAL: "Penalty goal",
+  OWN_GOAL: "Own goal",
+  YELLOW: "Yellow card",
+  RED: "Red card",
+  NOTE: "Live update",
+};
+
+/** Saves the match row + all its events so the next change can be undone. */
+async function snapshot(matchId: string, label: string) {
+  const m = await getMatch(matchId);
+  const events = check(await db().from("match_events").select("*").eq("match_id", matchId).order("id")) as unknown[];
+  const saved = check(await db().from("match_undo").insert({ match_id: matchId, label, match_row: m, events }).select("id").single()) as {
+    id: number;
+  };
+  const old = check(
+    await db().from("match_undo").select("id").eq("match_id", matchId).order("id", { ascending: false }).range(UNDO_KEEP, UNDO_KEEP + 200),
+  ) as { id: number }[];
+  if (old.length) check(await db().from("match_undo").delete().in("id", old.map((o) => o.id)));
+  return saved.id;
+}
+
+async function undo(b: Body) {
+  const matchId = id(b.matchId, "match");
+  const snap = check(
+    await db().from("match_undo").select("*").eq("match_id", matchId).order("id", { ascending: false }).limit(1).maybeSingle(),
+  ) as { id: number; label: string; match_row: Record<string, unknown>; events: Record<string, unknown>[] } | null;
+  if (!snap) throw new HttpError(400, "Nothing to undo for this match.");
+  const row = Object.fromEntries(Object.entries(snap.match_row).filter(([k]) => !RESTORE_SKIP.has(k)));
+  check(await db().from("matches").update(row).eq("id", matchId));
+  check(await db().from("match_events").delete().eq("match_id", matchId));
+  if (snap.events.length) check(await db().from("match_events").insert(snap.events));
+  check(await db().from("match_undo").delete().eq("id", snap.id));
+  return { undone: snap.label };
+}
+
+/** Every match back to "scheduled", 0–0, no events. Fixtures, kick-off times, venues, squads and captains stay. */
+async function resetTournament(b: Body) {
+  if (str(b.confirm, 10) !== "RESET") throw new HttpError(400, "Type RESET to confirm.");
+  const all = check(await db().from("matches").select("id")) as { id: string }[];
+  const ids = all.map((m) => m.id);
+  if (ids.length) {
+    check(await db().from("match_events").delete().in("match_id", ids));
+    check(await db().from("match_undo").delete().in("match_id", ids));
+    const initial: Partial<Match> = {
+      status: "scheduled",
+      period: 0,
+      clock_running: false,
+      clock_started_at: null,
+      clock_base_sec: 0,
+      added_minutes: 0,
+      home_score: 0,
+      away_score: 0,
+      home_pens: null,
+      away_pens: null,
+      home_lineup: [],
+      away_lineup: [],
+    };
+    check(await db().from("matches").update(initial).in("id", ids));
+    // Knockout ties go back to their placeholders ("2nd place", "Semi-final winner"…)
+    check(await db().from("matches").update({ home_team_id: null, away_team_id: null }).neq("stage", "Group").in("id", ids));
+  }
+  check(await db().from("teams").update({ tiebreak_rank: null }).not("id", "is", null));
+  return { reset: ids.length };
+}
+
+// ───────────────────────────── squads ─────────────────────────────
+
+function jersey(v: unknown): number | null {
+  const n = int(v, null);
+  if (n == null) return null;
+  if (n < 0 || n > 999) throw new HttpError(400, "Jersey number must be 0–999.");
+  return n;
+}
+
+async function updatePlayer(b: Body) {
+  const playerId = id(b.playerId, "player");
+  const patch: Record<string, unknown> = { jersey_no: jersey(b.jersey_no) };
+  if (typeof b.name === "string" && b.name.trim()) patch.name = str(b.name, 80);
+  if (typeof b.position === "string") patch.position = str(b.position, 40);
+  check(await db().from("players").update(patch).eq("id", playerId));
+}
+
+async function setCaptain(b: Body) {
+  const teamId = id(b.teamId, "team");
+  const playerId = optId(b.playerId);
+  if (playerId) {
+    const sq = await squad(teamId);
+    if (!sq.has(playerId)) throw new HttpError(400, "The captain must be in this team's squad.");
+  }
+  check(await db().from("teams").update({ captain_id: playerId }).eq("id", teamId));
+}
+
+async function addPlayer(b: Body) {
+  const teamId = id(b.teamId, "team");
+  const name = str(b.name, 80);
+  if (!name) throw new HttpError(400, "Enter the player's name.");
+  const category = str(b.category, 2).toUpperCase();
+  check(
+    await db().from("players").insert({
+      name,
+      team_id: teamId,
+      status: "sold",
+      base_price: 0,
+      sold_price: 0,
+      position: str(b.position, 40),
+      category: ["S", "A", "B", "C"].includes(category) ? category : "",
+      jersey_no: jersey(b.jersey_no),
+      sold_at: new Date().toISOString(),
+    }),
+  );
+}
+
+async function removePlayer(b: Body) {
+  const playerId = id(b.playerId, "player");
+  const p = check(await db().from("players").select("id,sold_price,base_price").eq("id", playerId).maybeSingle()) as
+    | { sold_price: number | null; base_price: number }
+    | null;
+  if (!p) throw new HttpError(404, "Player not found.");
+  if ((p.sold_price ?? 0) > 0 || p.base_price > 0) throw new HttpError(400, "Auction players can't be removed here, only players added in this panel.");
+  const used = check(
+    await db().from("match_events").select("id").or(`player_id.eq.${playerId},related_player_id.eq.${playerId}`).limit(1),
+  ) as unknown[];
+  if (used.length) throw new HttpError(400, "This player already appears in a match. Undo or reset those matches first.");
+  check(await db().from("players").delete().eq("id", playerId));
+}
+
+/** Shoot-out tie-break: ordered team ids, first = winner. An empty list clears it. */
+async function setTiebreak(b: Body) {
+  const order = Array.isArray(b.order) ? b.order.map((x) => id(x, "team")) : [];
+  const teamIds = Array.isArray(b.teamIds) ? b.teamIds.map((x) => id(x, "team")) : order;
+  if (teamIds.length) check(await db().from("teams").update({ tiebreak_rank: null }).in("id", teamIds));
+  for (let i = 0; i < order.length; i++) {
+    check(await db().from("teams").update({ tiebreak_rank: i + 1 }).eq("id", order[i]));
+  }
+}
+
+/** Which match an action touches, and how it reads in the undo button. */
+async function undoTarget(b: Body): Promise<{ matchId: string; label: string } | null> {
+  switch (b.action) {
+    case "clock":
+      return { matchId: id(b.matchId, "match"), label: CLOCK_LABELS[str(b.op, 20)] ?? "Clock" };
+    case "event":
+      return { matchId: id(b.matchId, "match"), label: EVENT_LABELS[str(b.type, 20)] ?? "Event" };
+    case "sub":
+      return { matchId: id(b.matchId, "match"), label: "Substitution" };
+    case "lineup":
+      return { matchId: id(b.matchId, "match"), label: "Line-up change" };
+    case "pens":
+      return { matchId: id(b.matchId, "match"), label: "Shoot-out score" };
+    case "save_match":
+      return b.id ? { matchId: id(b.id), label: "Match settings" } : null;
+    case "delete_event": {
+      const eventId = int(b.eventId, null);
+      const ev = eventId
+        ? (check(await db().from("match_events").select("match_id,type").eq("id", eventId).maybeSingle()) as { match_id: string; type: string } | null)
+        : null;
+      return ev ? { matchId: ev.match_id, label: `Delete ${(EVENT_LABELS[ev.type] ?? "event").toLowerCase()}` } : null;
+    }
+    default:
+      return null;
+  }
+}
+
 export const POST = adminRoute(async (req) => {
   const b = await readJson<Body>(req);
+  const target = await undoTarget(b);
+  // Undo history is best-effort: if the table is missing (update-2 SQL not run yet) the action still goes ahead.
+  const snapId = target ? await snapshot(target.matchId, target.label).catch(() => null) : null;
+  try {
+    return await run(b);
+  } catch (err) {
+    // The change was refused, so its undo point is meaningless.
+    if (snapId) await db().from("match_undo").delete().eq("id", snapId);
+    throw err;
+  }
+});
+
+async function run(b: Body) {
   switch (b.action) {
     case "generate_fixtures":
       return generateFixtures(b);
@@ -425,7 +625,21 @@ export const POST = adminRoute(async (req) => {
       return setLineup(b);
     case "pens":
       return setPens(b);
+    case "undo":
+      return undo(b);
+    case "reset_tournament":
+      return resetTournament(b);
+    case "player_update":
+      return updatePlayer(b);
+    case "player_add":
+      return addPlayer(b);
+    case "player_remove":
+      return removePlayer(b);
+    case "captain":
+      return setCaptain(b);
+    case "tiebreak":
+      return setTiebreak(b);
     default:
       throw new HttpError(400, "Unknown action.");
   }
-});
+}

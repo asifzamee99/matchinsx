@@ -5,9 +5,19 @@ import { MapPin } from "lucide-react";
 import { TeamBadge } from "@/components/ui/TeamBadge";
 import { cn, pts } from "@/lib/format";
 import type { Player, Team } from "@/lib/types";
-import { isActive, squadOf, TIER_ORDER, TIER_STYLE, type Match, type MatchEvent, type StandingRow } from "@/lib/tournament";
+import {
+  isActive,
+  squadOf,
+  TIEBREAK_NAMES,
+  TIER_ORDER,
+  TIER_STYLE,
+  type Match,
+  type MatchEvent,
+  type StandingRow,
+  type TieGroup,
+} from "@/lib/tournament";
 import type { TournamentStats } from "@/hooks/useTournamentData";
-import { EventMinute, EventText, eventMeta, kickoffDay, kickoffTime, MatchClock, ScoreBox, StatusPill, TeamLine, TierChip } from "./parts";
+import { CaptainBadge, EventMinute, EventText, eventMeta, JerseyNo, kickoffDay, kickoffTime, MatchClock, ScoreBox, StatusPill, TeamLine, TierChip } from "./parts";
 
 // ───────────────────────────── Fixtures & schedule ─────────────────────────────
 
@@ -131,77 +141,166 @@ function MatchClockMini({ match, now }: { match: Match; now: number }) {
 
 // ───────────────────────────── Standings ─────────────────────────────
 
-export function StandingsTable({ rows }: { rows: StandingRow[] }) {
+const TB_STYLE: Record<string, string> = {
+  GD: "border-cyan-accent/50 bg-cyan-accent/10 text-cyan-200",
+  H2H: "border-violet-400/50 bg-violet-400/10 text-violet-200",
+  PENS: "border-gold-accent/60 bg-gold-accent/15 text-amber-200",
+  LEVEL: "border-danger/50 bg-danger/10 text-rose-200",
+};
+
+export function StandingsTable({ rows, ties = [] }: { rows: StandingRow[]; ties?: TieGroup[] }) {
   return (
-    <div className="panel overflow-x-auto">
-      <table className="w-full min-w-[520px] text-sm">
-        <thead>
-          <tr className="border-b border-steel-600/30 text-[11px] uppercase tracking-wider text-steel-400">
-            <th className="w-8 px-3 py-2 text-left">#</th>
-            <th className="px-2 py-2 text-left">Team</th>
-            {["P", "W", "D", "L", "GF", "GA", "GD"].map((h) => (
-              <th key={h} className="px-2 py-2 text-center">
-                {h}
-              </th>
-            ))}
-            <th className="px-2 py-2 text-center text-white">Pts</th>
-            <th className="px-3 py-2 text-left">Form</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r, i) => (
-            <tr key={r.team.id} className={cn("border-b border-steel-600/15 last:border-0", i < 3 && "bg-cyan-accent/[0.04]")}>
-              <td className="px-3 py-2.5">
-                <span className={cn("num font-bold", i === 0 ? "text-gold-accent" : i < 3 ? "text-cyan-accent" : "text-steel-400")}>{i + 1}</span>
-              </td>
-              <td className="px-2 py-2.5">
-                <span className="flex items-center gap-2">
-                  <TeamLine team={r.team} size={24} />
-                  {r.live && (
-                    <span className="chip border-live/50 bg-live/15 px-1.5 text-[9px] text-green-200">
-                      <span className="live-dot h-1.5 w-1.5 rounded-full bg-live" />
-                      Live
-                    </span>
-                  )}
-                </span>
-              </td>
-              {[r.p, r.w, r.d, r.l, r.gf, r.ga].map((v, j) => (
-                <td key={j} className="num px-2 py-2.5 text-center text-steel-200">
-                  {v}
-                </td>
+    <div className="space-y-3">
+      <div className="panel overflow-x-auto">
+        <table className="w-full min-w-[600px] text-sm">
+          <thead>
+            <tr className="border-b border-steel-600/30 text-[11px] uppercase tracking-wider text-steel-400">
+              <th className="w-8 px-3 py-2 text-left">#</th>
+              <th className="px-2 py-2 text-left">Team</th>
+              {["P", "W", "D", "L", "GF", "GA", "GD"].map((h) => (
+                <th key={h} className="px-2 py-2 text-center">
+                  {h}
+                </th>
               ))}
-              <td className={cn("num px-2 py-2.5 text-center", r.gd > 0 ? "text-green-300" : r.gd < 0 ? "text-rose-300" : "text-steel-300")}>
-                {r.gd > 0 ? `+${r.gd}` : r.gd}
-              </td>
-              <td className="num px-2 py-2.5 text-center text-base font-extrabold text-white">{r.pts}</td>
-              <td className="px-3 py-2.5">
-                <span className="flex gap-1">
-                  {r.form.length === 0 && <span className="text-xs text-steel-500">—</span>}
-                  {r.form.map((f, j) => (
-                    <span
-                      key={j}
-                      className={cn(
-                        "inline-flex h-5 w-5 items-center justify-center rounded text-[10px] font-bold",
-                        f === "W" && "bg-live/80 text-white",
-                        f === "D" && "bg-steel-500 text-white",
-                        f === "L" && "bg-danger/80 text-white",
-                      )}
-                    >
-                      {f}
-                    </span>
-                  ))}
-                </span>
-              </td>
+              <th className="px-2 py-2 text-center text-white">Pts</th>
+              <th className="px-2 py-2 text-center" title="How teams level on points are separated">
+                Tie-break
+              </th>
+              <th className="px-3 py-2 text-left">Form</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
-      <p className="border-t border-steel-600/20 px-4 py-2 text-[11px] text-steel-500">
-        1st goes straight to the Final · 2nd v 3rd in the Semi-final. Win 3 · Draw 1 · Loss 0; ties split by goal difference, then goals scored. Counts finished group matches only.
-      </p>
+          </thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={r.team.id} className={cn("border-b border-steel-600/15 last:border-0", i < 3 && "bg-cyan-accent/[0.04]")}>
+                <td className="px-3 py-2.5">
+                  <span className={cn("num font-bold", i === 0 ? "text-gold-accent" : i < 3 ? "text-cyan-accent" : "text-steel-400")}>{i + 1}</span>
+                </td>
+                <td className="px-2 py-2.5">
+                  <span className="flex items-center gap-2">
+                    <TeamLine team={r.team} size={24} />
+                    {i === 0 && r.p > 0 && <span className="chip hidden px-1.5 text-[9px] text-amber-200 md:inline-flex">→ Final</span>}
+                    {(i === 1 || i === 2) && r.p > 0 && <span className="chip hidden px-1.5 text-[9px] text-cyan-200 md:inline-flex">→ Semi</span>}
+                    {r.live && (
+                      <span className="chip border-live/50 bg-live/15 px-1.5 text-[9px] text-green-200">
+                        <span className="live-dot h-1.5 w-1.5 rounded-full bg-live" />
+                        Live
+                      </span>
+                    )}
+                  </span>
+                </td>
+                {[r.p, r.w, r.d, r.l, r.gf, r.ga].map((v, j) => (
+                  <td key={j} className="num px-2 py-2.5 text-center text-steel-200">
+                    {v}
+                  </td>
+                ))}
+                <td className={cn("num px-2 py-2.5 text-center", r.gd > 0 ? "text-green-300" : r.gd < 0 ? "text-rose-300" : "text-steel-300")}>
+                  {r.gd > 0 ? `+${r.gd}` : r.gd}
+                </td>
+                <td className="num px-2 py-2.5 text-center text-base font-extrabold text-white">{r.pts}</td>
+                <td className="px-2 py-2.5 text-center">
+                  {r.tiebreak && r.p > 0 ? (
+                    <span className={cn("chip px-1.5 text-[9px]", TB_STYLE[r.tiebreak])} title={TIEBREAK_NAMES[r.tiebreak]}>
+                      {r.tiebreak === "LEVEL" ? "Level" : r.tiebreak === "PENS" ? "Pens" : r.tiebreak}
+                    </span>
+                  ) : (
+                    <span className="text-steel-600">·</span>
+                  )}
+                </td>
+                <td className="px-3 py-2.5">
+                  <span className="flex gap-1">
+                    {r.form.length === 0 && <span className="text-xs text-steel-500">—</span>}
+                    {r.form.map((f, j) => (
+                      <span
+                        key={j}
+                        className={cn(
+                          "inline-flex h-5 w-5 items-center justify-center rounded text-[10px] font-bold",
+                          f === "W" && "bg-live/80 text-white",
+                          f === "D" && "bg-steel-500 text-white",
+                          f === "L" && "bg-danger/80 text-white",
+                        )}
+                      >
+                        {f}
+                      </span>
+                    ))}
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <TiebreakExplainer rows={rows} ties={ties} />
     </div>
   );
 }
+
+function TiebreakExplainer({ rows, ties }: { rows: StandingRow[]; ties: TieGroup[] }) {
+  const byId = new Map(rows.map((r) => [r.team.id, r]));
+  const steps = [
+    { k: "Pts", t: "Points", d: "Win 3 · Draw 1 · Loss 0" },
+    { k: "GD", t: "Goal difference", d: "Goals scored minus conceded" },
+    { k: "H2H", t: "Head-to-head", d: "Results between the level teams only" },
+    { k: "Pens", t: "Penalty shoot-out", d: "If still level, a shoot-out decides" },
+  ];
+  return (
+    <div className="panel p-4">
+      <div className="panel-title mb-3 text-xs">How positions are decided</div>
+      <ol className="grid gap-2 sm:grid-cols-4">
+        {steps.map((s, i) => (
+          <li key={s.k} className="flex gap-2 rounded-lg border border-steel-600/30 bg-navy-950/40 p-2.5">
+            <span className="num flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-cyan-accent/15 text-xs font-bold text-cyan-200">{i + 1}</span>
+            <span className="min-w-0">
+              <span className="block text-sm font-semibold text-white">{s.t}</span>
+              <span className="block text-[11px] text-steel-400">{s.d}</span>
+            </span>
+          </li>
+        ))}
+      </ol>
+      <div className="mt-3 space-y-1.5 text-sm">
+        {ties.length === 0 ? (
+          <p className="text-steel-400">No teams are level on points right now.</p>
+        ) : (
+          ties.map((t, i) => (
+            <p key={i} className="rounded-md bg-navy-950/40 px-3 py-2 text-steel-200">
+              <span className="font-semibold text-white">{listJoin(t.teams.map((x) => x.name))}</span> are level on{" "}
+              <span className="num font-semibold text-white">{t.pts}</span> pts.{" "}
+              {t.decidedBy.filter((b) => b !== "LEVEL").length > 0 && (
+                <>
+                  Separated by{" "}
+                  {t.decidedBy
+                    .filter((b) => b !== "LEVEL")
+                    .map((b) => TIEBREAK_NAMES[b].toLowerCase())
+                    .join(" and ")}
+                  {t.decidedBy.includes("GD") && (
+                    <span className="text-steel-400">
+                      {" "}
+                      ({t.teams.map((x) => `${x.short_code} ${fmtSigned(byId.get(x.id)?.gd ?? 0)}`).join(", ")})
+                    </span>
+                  )}
+                  .{" "}
+                </>
+              )}
+              {t.needsShootout.map((g, j) =>
+                g.some((x) => x.tiebreak_rank == null) ? (
+                  <span key={j} className="text-rose-200">
+                    {listJoin(g.map((x) => x.name))} are still level after head-to-head: a penalty shoot-out will decide.{" "}
+                  </span>
+                ) : (
+                  <span key={j} className="text-amber-200">
+                    Shoot-out decided: {g.map((x) => x.name).join(" ahead of ")}.{" "}
+                  </span>
+                ),
+              )}
+            </p>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+const fmtSigned = (n: number) => (n > 0 ? `+${n}` : String(n));
+const listJoin = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 
 // ───────────────────────────── Squads & tiers ─────────────────────────────
 
@@ -210,6 +309,7 @@ export function SquadBoard({ teams, players, stats }: { teams: Team[]; players: 
   const teamId = sel || teams[0]?.id || "";
   const team = teams.find((t) => t.id === teamId);
   const squad = squadOf(players, teamId);
+  const captain = team?.captain_id ? squad.find((p) => p.id === team.captain_id) : undefined;
   const goalsBy = new Map(stats.topScorers.map((s) => [s.id, s.goals]));
 
   return (
@@ -237,6 +337,11 @@ export function SquadBoard({ teams, players, stats }: { teams: Team[]; players: 
                 <span>{sq.length} players</span>
                 <span className="num">{pts(value)} pts</span>
               </span>
+              {t.captain_id && (
+                <span className="flex items-center gap-1 truncate text-[11px] text-steel-300">
+                  <CaptainBadge /> {sq.find((p) => p.id === t.captain_id)?.name ?? ""}
+                </span>
+              )}
             </button>
           );
         })}
@@ -248,7 +353,16 @@ export function SquadBoard({ teams, players, stats }: { teams: Team[]; players: 
             <TeamBadge team={team} size={36} />
             <div className="min-w-0 flex-1">
               <div className="display text-xl font-bold uppercase tracking-wide text-white">{team.name}</div>
-              <div className="text-xs text-steel-400">Squad from the auction · sorted by tier</div>
+              <div className="text-xs text-steel-400">
+                {captain ? (
+                  <span className="inline-flex items-center gap-1">
+                    <CaptainBadge /> Captain: <span className="font-semibold text-white">{playerLabelPlain(captain)}</span>
+                  </span>
+                ) : (
+                  "Captain to be announced"
+                )}{" "}
+                · sorted by tier
+              </div>
             </div>
             <div className="flex flex-wrap gap-1.5">
               {TIER_ORDER.map((tier) => {
@@ -265,7 +379,8 @@ export function SquadBoard({ teams, players, stats }: { teams: Team[]; players: 
             <table className="w-full min-w-[560px] text-sm">
               <thead>
                 <tr className="text-[11px] uppercase tracking-wider text-steel-400">
-                  <th className="px-4 py-2 text-left">Tier</th>
+                  <th className="px-4 py-2 text-left">No.</th>
+                  <th className="px-2 py-2 text-left">Tier</th>
                   <th className="px-2 py-2 text-left">Player</th>
                   <th className="px-2 py-2 text-left">Position</th>
                   <th className="px-2 py-2 text-left">Foot</th>
@@ -278,9 +393,17 @@ export function SquadBoard({ teams, players, stats }: { teams: Team[]; players: 
                 {squad.map((p) => (
                   <tr key={p.id} className="border-t border-steel-600/15">
                     <td className="px-4 py-2">
+                      <JerseyNo n={p.jersey_no} />
+                    </td>
+                    <td className="px-2 py-2">
                       <TierChip tier={p.category} />
                     </td>
-                    <td className="px-2 py-2 font-medium text-white">{p.name}</td>
+                    <td className="px-2 py-2 font-medium text-white">
+                      <span className="inline-flex items-center gap-1.5">
+                        {p.name}
+                        {team.captain_id === p.id && <CaptainBadge />}
+                      </span>
+                    </td>
                     <td className="px-2 py-2 text-steel-300">{p.position || "—"}</td>
                     <td className="px-2 py-2 text-steel-300">{p.preferred_foot || "—"}</td>
                     <td className="num px-2 py-2 text-right text-steel-300">{p.age ?? "—"}</td>
@@ -385,4 +508,8 @@ export function TopScorers({ stats }: { stats: Pick<TournamentStats, "topScorers
       })}
     </ol>
   );
+}
+
+function playerLabelPlain(p: Player) {
+  return p.jersey_no != null ? `#${p.jersey_no} ${p.name}` : p.name;
 }
