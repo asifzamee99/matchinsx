@@ -7,7 +7,7 @@ import { cn } from "@/lib/format";
 import type { Player, Team } from "@/lib/types";
 import { isGoalkeeper, sideName, squadOf, tierRank, type Match, type MatchEvent } from "@/lib/tournament";
 import type { TournamentStats } from "@/hooks/useTournamentData";
-import { CaptainBadge, EventMinute, EventText, eventMeta, JerseyNo, kickoffDay, kickoffTime, MatchClock, PlayerName, ScoreBox, TierChip } from "./parts";
+import { CaptainBadge, EventMinute, EventText, eventMeta, JerseyNo, Nick, kickoffDay, kickoffTime, MatchClock, PlayerName, ScoreBox, TierChip } from "./parts";
 
 interface Props {
   match: Match;
@@ -243,6 +243,7 @@ export function LineupColumn({
       <JerseyNo n={p.jersey_no} className={dim ? "opacity-70" : ""} />
       <span className="flex min-w-0 flex-1 items-center gap-1.5">
         <span className="truncate">{p.name}</span>
+        <Nick p={p} className="hidden shrink-0 text-[11px] md:inline" />
         {team.captain_id === p.id && <CaptainBadge />}
       </span>
       <TierChip tier={p.category} className="hidden sm:inline-flex" />

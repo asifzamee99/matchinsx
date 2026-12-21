@@ -1,14 +1,14 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Plus, RotateCcw, Save, Trash2, Trophy } from "lucide-react";
+import { Pencil, Plus, RotateCcw, Save, Trash2, Trophy, X } from "lucide-react";
 import { TeamBadge } from "@/components/ui/TeamBadge";
 import { cn } from "@/lib/format";
 import type { Player, Team } from "@/lib/types";
 import { squadOf, type Match } from "@/lib/tournament";
 import type { TournamentStats } from "@/hooks/useTournamentData";
 import { StandingsTable } from "../Boards";
-import { CaptainBadge, TierChip } from "../parts";
+import { CaptainBadge, Nick, TierChip } from "../parts";
 import { Field } from "./Forms";
 import type { Runner } from "./ControlPanel";
 
@@ -22,6 +22,7 @@ export function SquadManager({ teams, players, run, busy }: { teams: Team[]; pla
   const [no, setNo] = useState("");
   const [pos, setPos] = useState("");
   const [tier, setTier] = useState("");
+  const [nick, setNick] = useState("");
 
   if (!team) return <div className="panel p-6 text-sm text-steel-400">No teams yet.</div>;
   const dupes = new Set(
@@ -38,17 +39,29 @@ export function SquadManager({ teams, players, run, busy }: { teams: Team[]; pla
         ))}
       </div>
 
+      <TeamDetails key={`${team.id}-${team.name}-${team.short_code}-${team.purse}`} team={team} run={run} busy={busy} />
+
       <div className="panel overflow-hidden" style={{ borderTop: `3px solid ${team.dark ? "#cbd6e8" : team.fill}` }}>
         <div className="border-b border-steel-600/30 px-4 py-3">
           <h2 className="display text-xl font-bold uppercase text-white">{team.name} squad</h2>
           <p className="text-xs text-steel-400">
-            Type a jersey number and press Enter (or click away) to save. Pick the captain with the C button. Changes show on the public page straight away.
+            Type a jersey number and press Enter to save it. Press <strong>Edit</strong> to change anything else about a player (name, nickname, position, tier,
+            foot, age, price, or move them to another team). Pick the captain with the C button. Changes show on the public page straight away.
           </p>
           {dupes.size > 0 && <p className="mt-1 text-xs text-amber-200">Two players share number {[...dupes].join(", ")}. Check the jersey list.</p>}
         </div>
         <ul className="divide-y divide-steel-600/20">
           {squad.map((p) => (
-            <SquadRow key={`${p.id}-${p.jersey_no ?? ""}`} p={p} isCaptain={team.captain_id === p.id} teamId={team.id} run={run} busy={busy} dupe={dupes.has(p.jersey_no ?? -1)} />
+            <SquadRow
+              key={`${p.id}-${p.jersey_no ?? ""}-${p.updated_at}`}
+              p={p}
+              teams={teams}
+              isCaptain={team.captain_id === p.id}
+              teamId={team.id}
+              run={run}
+              busy={busy}
+              dupe={dupes.has(p.jersey_no ?? -1)}
+            />
           ))}
         </ul>
         {team.captain_id && (
@@ -63,9 +76,12 @@ export function SquadManager({ teams, players, run, busy }: { teams: Team[]; pla
       <div className="panel p-4">
         <div className="panel-title mb-2 text-xs">Add a player to {team.name}</div>
         <p className="mb-3 text-xs text-steel-400">For late additions that weren&apos;t in the auction. They appear in the squad, line-ups and goal buttons.</p>
-        <div className="grid gap-2 sm:grid-cols-[2fr_6rem_1fr_6rem_auto]">
+        <div className="grid gap-2 sm:grid-cols-[2fr_1fr_6rem_1fr_6rem_auto]">
           <Field label="Name">
             <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Full name" />
+          </Field>
+          <Field label="Nickname">
+            <input className="input" value={nick} onChange={(e) => setNick(e.target.value)} placeholder="Optional" />
           </Field>
           <Field label="Jersey">
             <input className="input" type="number" min={0} max={999} value={no} onChange={(e) => setNo(e.target.value)} />
@@ -86,12 +102,13 @@ export function SquadManager({ teams, players, run, busy }: { teams: Team[]; pla
               className="btn btn-primary w-full"
               disabled={busy || !name.trim()}
               onClick={async () => {
-                const ok = await run({ action: "player_add", teamId: team.id, name, jersey_no: no || null, position: pos, category: tier }, `${name} added to ${team.name}.`);
+                const ok = await run({ action: "player_add", teamId: team.id, name, nickname: nick, jersey_no: no || null, position: pos, category: tier }, `${name} added to ${team.name}.`);
                 if (ok) {
                   setName("");
                   setNo("");
                   setPos("");
                   setTier("");
+                  setNick("");
                 }
               }}
             >
@@ -104,50 +121,214 @@ export function SquadManager({ teams, players, run, busy }: { teams: Team[]; pla
   );
 }
 
-function SquadRow({ p, isCaptain, teamId, run, busy, dupe }: { p: Player; isCaptain: boolean; teamId: string; run: Runner; busy: boolean; dupe: boolean }) {
+function SquadRow({
+  p,
+  teams,
+  isCaptain,
+  teamId,
+  run,
+  busy,
+  dupe,
+}: {
+  p: Player;
+  teams: Team[];
+  isCaptain: boolean;
+  teamId: string;
+  run: Runner;
+  busy: boolean;
+  dupe: boolean;
+}) {
   const [no, setNo] = useState(p.jersey_no == null ? "" : String(p.jersey_no));
-  const added = (p.sold_price ?? 0) === 0 && p.base_price === 0;
+  const [editing, setEditing] = useState(false);
   const save = () => {
     const next = no.trim() === "" ? null : Number(no);
     if (next === (p.jersey_no ?? null)) return;
     void run({ action: "player_update", playerId: p.id, jersey_no: next }, `#${next ?? "–"} saved for ${p.name}.`);
   };
   return (
-    <li className="flex items-center gap-3 px-4 py-2">
-      <input
-        aria-label={`Jersey number for ${p.name}`}
-        className={cn("input num w-16 py-1 text-center text-base font-bold", dupe && "border-amber-400")}
-        type="number"
-        min={0}
-        max={999}
-        value={no}
-        placeholder="–"
-        onChange={(e) => setNo(e.target.value)}
-        onBlur={save}
-        onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()}
-      />
-      <TierChip tier={p.category} />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm font-medium text-white">{p.name}</span>
-        <span className="block text-[11px] text-steel-400">
-          {p.position || "—"}
-          {added && " · added in panel"}
+    <li className={cn("px-4 py-2", editing && "bg-navy-950/50")}>
+      <div className="flex items-center gap-3">
+        <input
+          aria-label={`Jersey number for ${p.name}`}
+          className={cn("input num w-16 py-1 text-center text-base font-bold", dupe && "border-amber-400")}
+          type="number"
+          min={0}
+          max={999}
+          value={no}
+          placeholder="–"
+          onChange={(e) => setNo(e.target.value)}
+          onBlur={save}
+          onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()}
+        />
+        <TierChip tier={p.category} />
+        <span className="min-w-0 flex-1">
+          <span className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-white">
+            <span className="truncate">{p.name}</span>
+            <Nick p={p} className="text-xs font-normal" />
+          </span>
+          <span className="block text-[11px] text-steel-400">
+            {[p.position || "No position", p.preferred_foot, p.age ? `${p.age} yrs` : ""].filter(Boolean).join(" · ")}
+          </span>
         </span>
-      </span>
-      <button
-        className={cn("btn px-2 text-xs", isCaptain && "border-gold-accent bg-gold-accent/15 text-amber-200")}
-        disabled={busy || isCaptain}
-        title={isCaptain ? "Captain" : "Make captain"}
-        onClick={() => run({ action: "captain", teamId, playerId: p.id }, `${p.name} is now captain.`)}
-      >
-        <CaptainBadge /> {isCaptain ? "Captain" : ""}
-      </button>
-      {added && (
-        <button className="btn btn-ghost px-2 text-rose-300" disabled={busy} title="Remove player" onClick={() => run({ action: "player_remove", playerId: p.id }, `${p.name} removed.`)}>
-          <Trash2 size={14} />
+        <button
+          className={cn("btn px-2 text-xs", isCaptain && "border-gold-accent bg-gold-accent/15 text-amber-200")}
+          disabled={busy || isCaptain}
+          title={isCaptain ? "Captain" : "Make captain"}
+          onClick={() => run({ action: "captain", teamId, playerId: p.id }, `${p.name} is now captain.`)}
+        >
+          <CaptainBadge /> {isCaptain ? "Captain" : ""}
         </button>
-      )}
+        <button className={cn("btn px-2.5 text-xs", editing && "border-cyan-accent")} onClick={() => setEditing((v) => !v)}>
+          {editing ? <X size={14} /> : <Pencil size={14} />} {editing ? "Close" : "Edit"}
+        </button>
+      </div>
+      {editing && <PlayerEditor p={p} teams={teams} run={run} busy={busy} onDone={() => setEditing(false)} />}
     </li>
+  );
+}
+
+function PlayerEditor({ p, teams, run, busy, onDone }: { p: Player; teams: Team[]; run: Runner; busy: boolean; onDone: () => void }) {
+  const [f, setF] = useState({
+    name: p.name,
+    nickname: p.nickname ?? "",
+    jersey_no: p.jersey_no == null ? "" : String(p.jersey_no),
+    position: p.position ?? "",
+    category: p.category ?? "",
+    preferred_foot: p.preferred_foot ?? "",
+    age: p.age == null ? "" : String(p.age),
+    team_id: p.team_id ?? "",
+    sold_price: p.sold_price == null ? "0" : String(p.sold_price),
+    base_price: String(p.base_price ?? 0),
+  });
+  const [del, setDel] = useState("");
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }));
+  const fromAuction = (p.sold_price ?? 0) > 0 || p.base_price > 0;
+  const moving = f.team_id !== p.team_id;
+
+  async function save() {
+    const body: Record<string, unknown> = { action: "player_update", playerId: p.id };
+    const num = (v: string) => (v.trim() === "" ? null : Number(v));
+    if (f.name !== p.name) body.name = f.name;
+    if (f.nickname !== (p.nickname ?? "")) body.nickname = f.nickname;
+    if (num(f.jersey_no) !== (p.jersey_no ?? null)) body.jersey_no = num(f.jersey_no);
+    if (f.position !== (p.position ?? "")) body.position = f.position;
+    if (f.category !== (p.category ?? "")) body.category = f.category;
+    if (f.preferred_foot !== (p.preferred_foot ?? "")) body.preferred_foot = f.preferred_foot;
+    if (num(f.age) !== (p.age ?? null)) body.age = num(f.age);
+    if (moving) body.team_id = f.team_id;
+    if (Number(f.sold_price || 0) !== (p.sold_price ?? 0)) body.sold_price = Number(f.sold_price || 0);
+    if (Number(f.base_price || 0) !== (p.base_price ?? 0)) body.base_price = Number(f.base_price || 0);
+    if (Object.keys(body).length === 2) return onDone();
+    const ok = await run(body, moving ? `${f.name} moved to ${teams.find((t) => t.id === f.team_id)?.name}.` : `${f.name} updated.`);
+    if (ok) onDone();
+  }
+
+  return (
+    <div className="mt-3 space-y-3 rounded-lg border border-cyan-accent/30 bg-abyss/40 p-3">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        <Field label="Full name">
+          <input className="input" value={f.name} onChange={set("name")} />
+        </Field>
+        <Field label="Nickname" hint="Shown on goal buttons">
+          <input className="input" value={f.nickname} onChange={set("nickname")} />
+        </Field>
+        <Field label="Jersey no.">
+          <input className="input" type="number" min={0} max={999} value={f.jersey_no} onChange={set("jersey_no")} />
+        </Field>
+        <Field label="Position" hint="e.g. ST/LW, GK, CB">
+          <input className="input" value={f.position} onChange={set("position")} />
+        </Field>
+        <Field label="Tier">
+          <select className="input" value={f.category} onChange={set("category")}>
+            <option value="">—</option>
+            {["S", "A", "B", "C"].map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Preferred foot">
+          <select className="input" value={f.preferred_foot} onChange={set("preferred_foot")}>
+            <option value="">—</option>
+            {["Right", "Left", "Both"].map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+            {f.preferred_foot && !["Right", "Left", "Both"].includes(f.preferred_foot) && <option>{f.preferred_foot}</option>}
+          </select>
+        </Field>
+        <Field label="Age">
+          <input className="input" type="number" min={1} max={99} value={f.age} onChange={set("age")} />
+        </Field>
+        <Field label="Team" hint={moving ? "Moves the player; removed from un-played line-ups" : undefined}>
+          <select className="input" value={f.team_id} onChange={set("team_id")}>
+            {teams.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Bought for (pts)">
+          <input className="input" type="number" min={0} value={f.sold_price} onChange={set("sold_price")} />
+        </Field>
+        <Field label="Base price (pts)">
+          <input className="input" type="number" min={0} value={f.base_price} onChange={set("base_price")} />
+        </Field>
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <button className="btn btn-primary" disabled={busy || !f.name.trim()} onClick={() => void save()}>
+          <Save size={15} /> Save changes
+        </button>
+        <button className="btn btn-ghost" onClick={onDone}>
+          Cancel
+        </button>
+        <span className="ml-auto flex flex-wrap items-end gap-2">
+          {fromAuction && (
+            <Field label="Type DELETE to remove">
+              <input className="input w-32" value={del} onChange={(e) => setDel(e.target.value)} placeholder="DELETE" />
+            </Field>
+          )}
+          <button
+            className="btn btn-danger"
+            disabled={busy || (fromAuction && del !== "DELETE")}
+            onClick={() => run({ action: "player_remove", playerId: p.id, confirm: del }, `${p.name} removed.`)}
+          >
+            <Trash2 size={14} /> Delete player
+          </button>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function TeamDetails({ team, run, busy }: { team: Team; run: Runner; busy: boolean }) {
+  const [name, setName] = useState(team.name);
+  const [code, setCode] = useState(team.short_code);
+  const [purse, setPurse] = useState(String(team.purse));
+  const changed = name !== team.name || code !== team.short_code || Number(purse) !== team.purse;
+  return (
+    <div className="panel p-4">
+      <div className="panel-title mb-2 text-xs">Team details</div>
+      <div className="grid gap-2 sm:grid-cols-[2fr_8rem_10rem_auto]">
+        <Field label="Team name">
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <Field label="Short code" hint="Keeps the crest if renamed">
+          <input className="input uppercase" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} />
+        </Field>
+        <Field label="Auction purse (pts)" hint={`Spent ${team.budget_spent.toLocaleString()}`}>
+          <input className="input" type="number" min={0} value={purse} onChange={(e) => setPurse(e.target.value)} />
+        </Field>
+        <div className="flex items-start pt-[22px]">
+          <button
+            className="btn btn-primary"
+            disabled={busy || !changed || !name.trim() || !code.trim()}
+            onClick={() => run({ action: "team_update", teamId: team.id, name, short_code: code, purse: Number(purse) }, "Team details saved.")}
+          >
+            <Save size={15} /> Save
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 

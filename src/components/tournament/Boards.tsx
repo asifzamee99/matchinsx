@@ -17,7 +17,7 @@ import {
   type TieGroup,
 } from "@/lib/tournament";
 import type { TournamentStats } from "@/hooks/useTournamentData";
-import { CaptainBadge, EventMinute, EventText, eventMeta, JerseyNo, kickoffDay, kickoffTime, MatchClock, ScoreBox, StatusPill, TeamLine, TierChip } from "./parts";
+import { CaptainBadge, EventMinute, EventText, eventMeta, JerseyNo, Nick, kickoffDay, kickoffTime, MatchClock, ScoreBox, StatusPill, TeamLine, TierChip } from "./parts";
 
 // ───────────────────────────── Fixtures & schedule ─────────────────────────────
 
@@ -399,8 +399,9 @@ export function SquadBoard({ teams, players, stats }: { teams: Team[]; players: 
                       <TierChip tier={p.category} />
                     </td>
                     <td className="px-2 py-2 font-medium text-white">
-                      <span className="inline-flex items-center gap-1.5">
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
                         {p.name}
+                        <Nick p={p} className="text-xs font-normal" />
                         {team.captain_id === p.id && <CaptainBadge />}
                       </span>
                     </td>

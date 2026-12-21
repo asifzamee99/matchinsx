@@ -78,3 +78,17 @@ Run `supabase/update-2-jerseys-captains-undo.sql` once in the Supabase SQL Edito
 - **Reset tournament** (sidebar): every match back to scheduled with no events; fixtures, squads, jersey numbers
   and captains are kept. Type RESET to confirm. This one can't be undone.
 - **Auction board** moved to `/auction` (the home page opens the Match Centre).
+
+## Update 3 (21 Dec 2026): full admin editing
+
+Run `supabase/update-3-nicknames.sql` once (adds a nickname field, pre-filled from the jersey sheet).
+
+Everything can now be changed from Control → **Squads**:
+- **Edit** on any player: full name, nickname (shown big on the goal buttons), jersey number, position, tier,
+  preferred foot, age, team (moves the player; they leave un-played line-ups and stop being the old team's captain),
+  bought-for and base price. **Delete player** (auction players need DELETE typed to confirm).
+- **Team details**: team name, short code (the crest follows the short code, so a renamed team keeps its logo),
+  auction purse.
+- Match log: the pencil on any goal, card, sub or update lets you fix the minute, scorer, assist, goal type
+  (goal / penalty / own goal), card colour or note. Score recalculates; Undo works on edits too.
+- Match details (teams, kick-off, venue, half length, players on pitch, subs) are in each match's **Match settings**.

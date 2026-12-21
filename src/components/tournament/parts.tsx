@@ -25,10 +25,17 @@ export interface Roster {
 export const RosterContext = createContext<Roster>({ playerById: new Map(), captainIds: new Set() });
 export const useRoster = () => useContext(RosterContext);
 
-/** "#10 Name" for selects and plain text. */
-export function playerLabel(p: Pick<Player, "name" | "jersey_no"> | null | undefined, fallback = "Player"): string {
+/** "#10 Full Name (Nick)" for selects and plain text. */
+export function playerLabel(p: Pick<Player, "name" | "jersey_no" | "nickname"> | null | undefined, fallback = "Player"): string {
   if (!p) return fallback;
-  return p.jersey_no != null ? `#${p.jersey_no} ${p.name}` : p.name;
+  const nick = p.nickname && !p.name.toLowerCase().startsWith(p.nickname.toLowerCase()) ? ` (${p.nickname})` : "";
+  return `${p.jersey_no != null ? `#${p.jersey_no} ` : ""}${p.name}${nick}`;
+}
+
+/** Nickname shown next to a full name, when it adds something. */
+export function Nick({ p, className }: { p: Pick<Player, "name" | "nickname">; className?: string }) {
+  if (!p.nickname || p.name.toLowerCase() === p.nickname.toLowerCase()) return null;
+  return <span className={cn("text-steel-400", className)}>“{p.nickname}”</span>;
 }
 
 export function JerseyNo({ n, className }: { n: number | null | undefined; className?: string }) {

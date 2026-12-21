@@ -32,9 +32,18 @@ function isDark(hex: string): boolean {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b < 60;
 }
 
+/** Same branding by short code, so a renamed team keeps its crest and colours. */
+const BRAND_BY_CODE: Record<string, Brand> = {
+  TS: TEAM_BRAND["Tiger Sharks"],
+  SW: TEAM_BRAND["Sea Wolves"],
+  SR: TEAM_BRAND["Sea Raptors"],
+  RA: TEAM_BRAND["Royal Armada"],
+  TF: TEAM_BRAND["Thunder Fleet"],
+};
+
 /** Adds fill / logo / readable text colour. `color` becomes the readable ink. */
 export function brandTeam(t: Team): Team {
-  const b = TEAM_BRAND[t.name];
+  const b = TEAM_BRAND[t.name] ?? BRAND_BY_CODE[(t.short_code ?? "").toUpperCase()];
   if (!b) return { ...t, fill: t.color, dark: isDark(t.color), logo: null, confetti: [t.color, "#ffffff", "#fbbf24"] };
   return { ...t, color: b.ink, fill: b.fill, dark: isDark(b.fill), logo: `/brand/teams/${b.slug}.webp`, confetti: b.confetti };
 }

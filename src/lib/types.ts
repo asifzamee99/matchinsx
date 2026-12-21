@@ -36,8 +36,9 @@ export interface Player {
   sold_at: string | null;
   created_at: string;
   updated_at: string;
-  /** Match Centre: shirt number. */
+  /** Match Centre: shirt number and the name people call them. */
   jersey_no?: number | null;
+  nickname?: string;
 }
 
 export interface AuctionState {

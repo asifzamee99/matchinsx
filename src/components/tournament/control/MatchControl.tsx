@@ -8,6 +8,7 @@ import {
   Goal,
   Megaphone,
   Pause,
+  Pencil,
   Play,
   RotateCcw,
   Save,
@@ -185,7 +186,7 @@ export function MatchControl({ match, players, teams, stats, now, run, busy, und
         ) : (
           <ol className="space-y-1">
             {[...events].reverse().map((e) => (
-              <EventRow key={e.id} e={e} match={match} teamById={stats.teamById} run={run} busy={busy} />
+              <EventRow key={e.id} e={e} match={match} teamById={stats.teamById} players={players} run={run} busy={busy} />
             ))}
           </ol>
         )}
@@ -397,9 +398,12 @@ function PlayerGrid({ team, lineup, players, onPick, busy }: { team: Team; lineu
       <span className="num display flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-abyss text-xl font-extrabold text-white">
         {p.jersey_no ?? "–"}
       </span>
-      <span className="min-w-0 text-sm leading-tight text-white">
-        <span className="line-clamp-2">{p.name}</span>
-        {team.captain_id === p.id && <CaptainBadge className="mt-0.5" />}
+      <span className="min-w-0 leading-tight">
+        <span className="flex items-center gap-1 text-sm font-semibold text-white">
+          <span className="truncate">{p.nickname || p.name}</span>
+          {team.captain_id === p.id && <CaptainBadge />}
+        </span>
+        {p.nickname && <span className="line-clamp-1 text-[11px] text-steel-400">{p.name}</span>}
       </span>
     </button>
   );
@@ -417,25 +421,138 @@ function PlayerGrid({ team, lineup, players, onPick, busy }: { team: Team; lineu
   );
 }
 
-function EventRow({ e, match, teamById, run, busy }: { e: MatchEvent; match: Match; teamById: Map<string, Team>; run: Runner; busy: boolean }) {
+const EDITABLE = new Set(["GOAL", "PENALTY_GOAL", "OWN_GOAL", "YELLOW", "RED", "NOTE", "SUB"]);
+
+function EventRow({
+  e,
+  match,
+  teamById,
+  players,
+  run,
+  busy,
+}: {
+  e: MatchEvent;
+  match: Match;
+  teamById: Map<string, Team>;
+  players: Player[];
+  run: Runner;
+  busy: boolean;
+}) {
   const meta = eventMeta(e.type);
   const team = e.team_id ? teamById.get(e.team_id) : undefined;
   const deletable = !["KICKOFF", "PERIOD_START", "PERIOD_END", "FULL_TIME", "PENALTIES"].includes(e.type);
+  const [editing, setEditing] = useState(false);
   return (
-    <li className="flex items-center gap-2 rounded-md bg-navy-950/40 px-2.5 py-1.5 text-sm">
-      <EventMinute match={match} e={e} className="w-11" />
-      <span className={cn("shrink-0", meta.tone)}>{meta.icon}</span>
-      {team && <TeamBadge team={team} size={16} />}
-      <span className="min-w-0 flex-1 truncate">
-        <span className="mr-1.5 text-[11px] uppercase tracking-wider text-steel-500">{meta.label}</span>
-        <EventText e={e} />
-      </span>
-      {deletable && (
-        <button className="btn btn-ghost px-2 text-rose-300" disabled={busy} onClick={() => run({ action: "delete_event", eventId: e.id }, `${meta.label} removed.`)} title="Delete (undo)">
-          <Trash2 size={14} />
-        </button>
-      )}
+    <li className="rounded-md bg-navy-950/40 px-2.5 py-1.5 text-sm">
+      <div className="flex items-center gap-2">
+        <EventMinute match={match} e={e} className="w-11" />
+        <span className={cn("shrink-0", meta.tone)}>{meta.icon}</span>
+        {team && <TeamBadge team={team} size={16} />}
+        <span className="min-w-0 flex-1 truncate">
+          <span className="mr-1.5 text-[11px] uppercase tracking-wider text-steel-500">{meta.label}</span>
+          <EventText e={e} />
+        </span>
+        {EDITABLE.has(e.type) && (
+          <button className={cn("btn btn-ghost px-2", editing && "text-cyan-200")} disabled={busy} onClick={() => setEditing((v) => !v)} title="Edit">
+            {editing ? <X size={14} /> : <Pencil size={14} />}
+          </button>
+        )}
+        {deletable && (
+          <button className="btn btn-ghost px-2 text-rose-300" disabled={busy} onClick={() => run({ action: "delete_event", eventId: e.id }, `${meta.label} removed.`)} title="Delete">
+            <Trash2 size={14} />
+          </button>
+        )}
+      </div>
+      {editing && <EventEditor e={e} match={match} players={players} run={run} busy={busy} onDone={() => setEditing(false)} />}
     </li>
+  );
+}
+
+function EventEditor({ e, match, players, run, busy, onDone }: { e: MatchEvent; match: Match; players: Player[]; run: Runner; busy: boolean; onDone: () => void }) {
+  const goals = ["GOAL", "PENALTY_GOAL", "OWN_GOAL"];
+  const cards = ["YELLOW", "RED"];
+  const [type, setType] = useState<string>(e.type);
+  const [minute, setMinute] = useState(e.minute == null ? "" : String(e.minute));
+  const [playerId, setPlayerId] = useState(e.player_id ?? "");
+  const [relatedId, setRelatedId] = useState(e.related_player_id ?? "");
+  const [note, setNote] = useState(e.note ?? "");
+  const opponent = e.team_id === match.home_team_id ? match.away_team_id : match.home_team_id;
+  const own = squadOf(players, e.team_id);
+  const pickFrom = type === "OWN_GOAL" ? squadOf(players, opponent) : own;
+  const isGoal = goals.includes(type);
+  const isCard = cards.includes(type);
+  const isSub = e.type === "SUB";
+
+  async function save() {
+    const body: Record<string, unknown> = { action: "event_update", eventId: e.id };
+    if (type !== e.type) body.type = type;
+    const m = minute.trim() === "" ? null : Number(minute);
+    if (m !== (e.minute ?? null)) body.minute = m;
+    if (note !== (e.note ?? "")) body.note = note;
+    if ((isGoal || isCard) && playerId !== (e.player_id ?? "")) body.playerId = playerId || null;
+    if (isGoal && type !== "OWN_GOAL" && relatedId !== (e.related_player_id ?? "")) body.relatedId = relatedId || null;
+    if (type === "OWN_GOAL" && e.related_player_id) body.relatedId = null;
+    if (Object.keys(body).length === 2) return onDone();
+    if (await run(body, "Entry updated.")) onDone();
+  }
+
+  return (
+    <div className="mt-2 grid gap-2 rounded-lg border border-cyan-accent/30 bg-abyss/40 p-2.5 sm:grid-cols-4">
+      {(isGoal || isCard) && (
+        <Field label="Type">
+          <select className="input" value={type} onChange={(ev) => setType(ev.target.value)}>
+            {(isGoal ? goals : cards).map((t) => (
+              <option key={t} value={t}>
+                {eventMeta(t).label}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+      <Field label="Minute">
+        <input className="input" type="number" min={1} max={200} value={minute} onChange={(ev) => setMinute(ev.target.value)} />
+      </Field>
+      {(isGoal || isCard) && (
+        <Field label={type === "OWN_GOAL" ? "Player (opponent)" : isGoal ? "Scorer" : "Player"}>
+          <select className="input" value={playerId} onChange={(ev) => setPlayerId(ev.target.value)}>
+            {isGoal && <option value="">— Unknown —</option>}
+            {pickFrom.map((p) => (
+              <option key={p.id} value={p.id}>
+                {playerLabel(p)}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+      {isGoal && type !== "OWN_GOAL" && (
+        <Field label="Assist">
+          <select className="input" value={relatedId} onChange={(ev) => setRelatedId(ev.target.value)}>
+            <option value="">— None —</option>
+            {own
+              .filter((p) => p.id !== playerId)
+              .map((p) => (
+                <option key={p.id} value={p.id}>
+                  {playerLabel(p)}
+                </option>
+              ))}
+          </select>
+        </Field>
+      )}
+      {(
+        <Field label={e.type === "NOTE" ? "Update text" : "Note (optional)"}>
+          <input className="input" value={note} maxLength={200} onChange={(ev) => setNote(ev.target.value)} />
+        </Field>
+      )}
+      <div className="flex items-end gap-2 sm:col-span-4">
+        <button className="btn btn-primary" disabled={busy} onClick={() => void save()}>
+          <Save size={15} /> Save
+        </button>
+        <button className="btn btn-ghost" onClick={onDone}>
+          Cancel
+        </button>
+        {isSub && <span className="text-[11px] text-steel-400">To change who came on or off, delete this sub and make it again.</span>}
+      </div>
+    </div>
   );
 }
 

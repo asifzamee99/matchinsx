@@ -55,9 +55,16 @@ async function patchMatch(matchId: string, patch: Partial<Match>) {
   check(await db().from("matches").update(patch).eq("id", matchId));
 }
 
+/** The half (1, 2) or extra-time half (3, 4) a typed-in minute falls in. */
+function periodForMinute(m: Pick<Match, "half_minutes" | "et_minutes">, minute: number): number {
+  const sec = (minute - 1) * 60;
+  for (let p = 1; p <= 4; p++) if (sec < periodBounds(m, p).end) return p;
+  return 4;
+}
+
 /** Clock position for an event: now, or a manual minute override. */
 function stamp(m: Match, minute: number | null) {
-  if (minute && minute > 0) return { period: m.period, minute, second: (minute - 1) * 60 };
+  if (minute && minute > 0) return { period: periodForMinute(m, minute), minute, second: (minute - 1) * 60 };
   if (m.period === 0 || m.status === "scheduled") return { period: 0, minute: null, second: null };
   const s = elapsedSec(m);
   return { period: m.period, minute: Math.floor(s / 60) + 1, second: s };
@@ -501,12 +508,187 @@ function jersey(v: unknown): number | null {
   return n;
 }
 
+const has = (b: Body, k: string) => Object.prototype.hasOwnProperty.call(b, k);
+
+/** Re-derives a team's spend from its players' prices (keeps the auction purse numbers right after edits). */
+async function recomputeSpend(teamIds: (string | null | undefined)[]) {
+  for (const teamId of new Set(teamIds.filter((x): x is string => Boolean(x)))) {
+    const rows = check(await db().from("players").select("sold_price").eq("team_id", teamId).eq("status", "sold")) as { sold_price: number | null }[];
+    const spent = rows.reduce((t, r) => t + (r.sold_price ?? 0), 0);
+    const { error } = await db().from("teams").update({ budget_spent: spent }).eq("id", teamId);
+    if (error) throw new HttpError(400, "Those prices take the team over its purse. Raise the purse in Team details first.");
+  }
+}
+
+/** Takes a player out of the line-ups of matches that haven't finished (after a transfer or deletion). */
+async function dropFromLineups(playerId: string) {
+  const ms = check(await db().from("matches").select("id,home_lineup,away_lineup,status").neq("status", "finished")) as Match[];
+  for (const m of ms) {
+    if (!m.home_lineup.includes(playerId) && !m.away_lineup.includes(playerId)) continue;
+    await patchMatch(m.id, { home_lineup: m.home_lineup.filter((x) => x !== playerId), away_lineup: m.away_lineup.filter((x) => x !== playerId) });
+  }
+}
+
+/** Edit any player field. Only the fields sent are changed. */
 async function updatePlayer(b: Body) {
   const playerId = id(b.playerId, "player");
-  const patch: Record<string, unknown> = { jersey_no: jersey(b.jersey_no) };
-  if (typeof b.name === "string" && b.name.trim()) patch.name = str(b.name, 80);
-  if (typeof b.position === "string") patch.position = str(b.position, 40);
+  const cur = check(await db().from("players").select("*").eq("id", playerId).maybeSingle()) as
+    | { id: string; team_id: string | null; name: string }
+    | null;
+  if (!cur) throw new HttpError(404, "Player not found.");
+  const patch: Record<string, unknown> = {};
+  if (has(b, "name")) {
+    const name = str(b.name, 80);
+    if (!name) throw new HttpError(400, "Name can't be empty.");
+    patch.name = name;
+  }
+  if (has(b, "nickname")) patch.nickname = str(b.nickname, 40);
+  if (has(b, "jersey_no")) patch.jersey_no = jersey(b.jersey_no);
+  if (has(b, "position")) patch.position = str(b.position, 40);
+  if (has(b, "preferred_foot")) patch.preferred_foot = str(b.preferred_foot, 20);
+  if (has(b, "category")) {
+    const c = str(b.category, 2).toUpperCase();
+    if (c && !["S", "A", "B", "C"].includes(c)) throw new HttpError(400, "Tier must be S, A, B or C.");
+    patch.category = c;
+  }
+  if (has(b, "age")) {
+    const age = int(b.age, null);
+    if (age != null && (age < 1 || age > 99)) throw new HttpError(400, "Age must be 1–99.");
+    patch.age = age;
+  }
+  if (has(b, "sold_price")) {
+    const v = int(b.sold_price, 0)!;
+    if (v < 0) throw new HttpError(400, "Price can't be negative.");
+    patch.sold_price = v;
+  }
+  if (has(b, "base_price")) {
+    const v = int(b.base_price, 0)!;
+    if (v < 0) throw new HttpError(400, "Price can't be negative.");
+    patch.base_price = v;
+  }
+  let moved = false;
+  if (has(b, "team_id")) {
+    const teamId = id(b.team_id, "team");
+    if (teamId !== cur.team_id) {
+      const t = check(await db().from("teams").select("id").eq("id", teamId).maybeSingle());
+      if (!t) throw new HttpError(400, "Team not found.");
+      patch.team_id = teamId;
+      patch.status = "sold";
+      moved = true;
+    }
+  }
+  if (!Object.keys(patch).length) return;
+  // Check purses before changing anything (the database refuses a team spending more than its purse)
+  if (moved || has(b, "sold_price")) {
+    const target = (patch.team_id as string | undefined) ?? cur.team_id;
+    const price = has(b, "sold_price") ? (patch.sold_price as number) : ((cur as { sold_price?: number | null }).sold_price ?? 0);
+    if (target) {
+      const t = check(await db().from("teams").select("name,purse").eq("id", target).maybeSingle()) as { name: string; purse: number } | null;
+      const rows = check(await db().from("players").select("id,sold_price").eq("team_id", target).eq("status", "sold")) as {
+        id: string;
+        sold_price: number | null;
+      }[];
+      const spend = rows.filter((r) => r.id !== playerId).reduce((x, r) => x + (r.sold_price ?? 0), 0) + price;
+      if (t && spend > t.purse) {
+        throw new HttpError(
+          400,
+          `${t.name} would spend ${spend.toLocaleString()} pts, more than its ${t.purse.toLocaleString()} pts purse. Raise the purse in Team details first, or lower this player's price.`,
+        );
+      }
+    }
+  }
   check(await db().from("players").update(patch).eq("id", playerId));
+  if (moved) {
+    // No longer captain of the old team, and out of its line-ups
+    check(await db().from("teams").update({ captain_id: null }).eq("captain_id", playerId));
+    await dropFromLineups(playerId);
+  }
+  if (moved || has(b, "sold_price")) await recomputeSpend([cur.team_id, patch.team_id as string | undefined]);
+  // Keep names in the match log in step with a rename
+  if (patch.name) {
+    check(await db().from("match_events").update({ player_name: patch.name }).eq("player_id", playerId));
+    check(await db().from("match_events").update({ related_player_name: patch.name }).eq("related_player_id", playerId));
+  }
+}
+
+async function updateTeam(b: Body) {
+  const teamId = id(b.teamId, "team");
+  const patch: Record<string, unknown> = {};
+  if (has(b, "name")) {
+    const name = str(b.name, 60);
+    if (!name) throw new HttpError(400, "Team name can't be empty.");
+    patch.name = name;
+  }
+  if (has(b, "short_code")) {
+    const code = str(b.short_code, 6).toUpperCase();
+    if (!code) throw new HttpError(400, "Short code can't be empty.");
+    patch.short_code = code;
+  }
+  if (has(b, "purse")) {
+    const purse = int(b.purse, null);
+    if (purse == null || purse < 0) throw new HttpError(400, "Purse must be 0 or more.");
+    patch.purse = purse;
+  }
+  if (!Object.keys(patch).length) return;
+  const { error } = await db().from("teams").update(patch).eq("id", teamId);
+  if (error) {
+    if (/unique|duplicate/i.test(error.message)) throw new HttpError(400, "Another team already has that name.");
+    if (/budget/i.test(error.message)) throw new HttpError(400, "The purse can't be lower than what the team has already spent.");
+    throw new HttpError(400, error.message);
+  }
+}
+
+/** Change a recorded goal / card / sub / note: minute, players, type, note. */
+async function updateEvent(b: Body) {
+  const eventId = int(b.eventId, null);
+  if (!eventId) throw new HttpError(400, "Missing event.");
+  const ev = check(await db().from("match_events").select("*").eq("id", eventId).maybeSingle()) as
+    | { id: number; match_id: string; type: MatchEventType; team_id: string | null; period: number }
+    | null;
+  if (!ev) throw new HttpError(404, "Event not found.");
+  const m = await getMatch(ev.match_id);
+  const patch: Record<string, unknown> = {};
+  let type = ev.type;
+  if (has(b, "type")) {
+    const t = str(b.type, 20) as MatchEventType;
+    const goals: MatchEventType[] = ["GOAL", "PENALTY_GOAL", "OWN_GOAL"];
+    const cards: MatchEventType[] = ["YELLOW", "RED"];
+    const ok = (goals.includes(ev.type) && goals.includes(t)) || (cards.includes(ev.type) && cards.includes(t)) || t === ev.type;
+    if (!ok) throw new HttpError(400, "A goal can only become another kind of goal, and a card another card.");
+    type = t;
+    patch.type = t;
+  }
+  if (has(b, "minute")) {
+    const minute = int(b.minute, null);
+    if (minute != null && (minute < 1 || minute > 200)) throw new HttpError(400, "Minute must be 1–200.");
+    patch.minute = minute;
+    patch.second = minute == null ? null : (minute - 1) * 60;
+    if (minute != null && ev.type !== "PENALTIES") patch.period = periodForMinute(m, minute);
+  }
+  if (has(b, "note")) patch.note = str(b.note, 200);
+  const teamId = ev.team_id;
+  if (teamId && (has(b, "playerId") || has(b, "relatedId"))) {
+    const side = sideOf(m, teamId);
+    const opponent = side === "home" ? m.away_team_id : m.home_team_id;
+    if (has(b, "playerId")) {
+      const pid = optId(b.playerId);
+      const fromSquad = await squad(type === "OWN_GOAL" ? opponent : teamId);
+      if (pid && !fromSquad.has(pid)) throw new HttpError(400, "That player is not in the right squad.");
+      if (!pid && type !== "GOAL" && type !== "PENALTY_GOAL") throw new HttpError(400, "Pick the player.");
+      patch.player_id = pid;
+      patch.player_name = pid ? fromSquad.get(pid) ?? null : null;
+    }
+    if (has(b, "relatedId")) {
+      const rid = optId(b.relatedId);
+      const own = await squad(teamId);
+      if (rid && !own.has(rid)) throw new HttpError(400, "That player is not in this team's squad.");
+      patch.related_player_id = rid;
+      patch.related_player_name = rid ? own.get(rid) ?? null : null;
+    }
+  }
+  if (!Object.keys(patch).length) return;
+  check(await db().from("match_events").update(patch).eq("id", eventId));
+  if ((GOAL_TYPES as string[]).includes(ev.type)) await recalcScore(m.id);
 }
 
 async function setCaptain(b: Body) {
@@ -534,6 +716,9 @@ async function addPlayer(b: Body) {
       position: str(b.position, 40),
       category: ["S", "A", "B", "C"].includes(category) ? category : "",
       jersey_no: jersey(b.jersey_no),
+      nickname: str(b.nickname, 40),
+      preferred_foot: str(b.preferred_foot, 20),
+      age: int(b.age, null),
       sold_at: new Date().toISOString(),
     }),
   );
@@ -541,16 +726,20 @@ async function addPlayer(b: Body) {
 
 async function removePlayer(b: Body) {
   const playerId = id(b.playerId, "player");
-  const p = check(await db().from("players").select("id,sold_price,base_price").eq("id", playerId).maybeSingle()) as
-    | { sold_price: number | null; base_price: number }
+  const p = check(await db().from("players").select("id,team_id,sold_price,base_price").eq("id", playerId).maybeSingle()) as
+    | { team_id: string | null; sold_price: number | null; base_price: number }
     | null;
   if (!p) throw new HttpError(404, "Player not found.");
-  if ((p.sold_price ?? 0) > 0 || p.base_price > 0) throw new HttpError(400, "Auction players can't be removed here, only players added in this panel.");
   const used = check(
     await db().from("match_events").select("id").or(`player_id.eq.${playerId},related_player_id.eq.${playerId}`).limit(1),
   ) as unknown[];
-  if (used.length) throw new HttpError(400, "This player already appears in a match. Undo or reset those matches first.");
+  if (used.length) throw new HttpError(400, "This player appears in a match log. Delete or change those entries first.");
+  const fromAuction = (p.sold_price ?? 0) > 0 || p.base_price > 0;
+  if (fromAuction && str(b.confirm, 10) !== "DELETE") throw new HttpError(400, "This player came from the auction. Type DELETE to confirm.");
+  await dropFromLineups(playerId);
+  check(await db().from("teams").update({ captain_id: null }).eq("captain_id", playerId));
   check(await db().from("players").delete().eq("id", playerId));
+  await recomputeSpend([p.team_id]);
 }
 
 /** Shoot-out tie-break: ordered team ids, first = winner. An empty list clears it. */
@@ -578,6 +767,13 @@ async function undoTarget(b: Body): Promise<{ matchId: string; label: string } |
       return { matchId: id(b.matchId, "match"), label: "Shoot-out score" };
     case "save_match":
       return b.id ? { matchId: id(b.id), label: "Match settings" } : null;
+    case "event_update": {
+      const eventId = int(b.eventId, null);
+      const ev = eventId
+        ? (check(await db().from("match_events").select("match_id,type").eq("id", eventId).maybeSingle()) as { match_id: string; type: string } | null)
+        : null;
+      return ev ? { matchId: ev.match_id, label: `Edit ${(EVENT_LABELS[ev.type] ?? "event").toLowerCase()}` } : null;
+    }
     case "delete_event": {
       const eventId = int(b.eventId, null);
       const ev = eventId
@@ -633,6 +829,10 @@ async function run(b: Body) {
       return updatePlayer(b);
     case "player_add":
       return addPlayer(b);
+    case "team_update":
+      return updateTeam(b);
+    case "event_update":
+      return updateEvent(b);
     case "player_remove":
       return removePlayer(b);
     case "captain":
