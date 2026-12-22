@@ -335,20 +335,24 @@ function TeamDetails({ team, run, busy }: { team: Team; run: Runner; busy: boole
 // ───────────────────────────── Table & shoot-out tie-breaks ─────────────────────────────
 
 export function TiebreakManager({ stats, run, busy }: { stats: TournamentStats; run: Runner; busy: boolean }) {
-  const groups = stats.ties.flatMap((t) => t.needsShootout);
+  const groups = stats.groupComplete ? stats.ties.flatMap((t) => t.needsShootout) : [];
   return (
     <div className="space-y-4">
       <div>
         <h2 className="display text-xl font-bold uppercase text-white">Points table</h2>
         <p className="text-sm text-steel-400">Same view as the public page. Positions use points, then goal difference, then head-to-head, then a penalty shoot-out.</p>
       </div>
-      <StandingsTable rows={stats.standings} ties={stats.ties} />
+      <StandingsTable rows={stats.standings} ties={stats.ties} complete={stats.groupComplete} left={stats.groupLeft} clinch={stats.clinch} />
       <div className="panel p-4">
         <div className="panel-title mb-2 flex items-center gap-2 text-xs">
           <Trophy size={14} /> Penalty shoot-out tie-breaks
         </div>
         {groups.length === 0 ? (
-          <p className="text-sm text-steel-400">No teams are level after head-to-head, so no shoot-out is needed.</p>
+          <p className="text-sm text-steel-400">
+            {stats.groupComplete
+              ? "No teams are level after head-to-head, so no shoot-out is needed."
+              : `Shoot-outs are only needed once the group stage is over (${stats.groupLeft} group match${stats.groupLeft === 1 ? "" : "es"} left).`}
+          </p>
         ) : (
           <div className="space-y-3">
             {groups.map((g) => (

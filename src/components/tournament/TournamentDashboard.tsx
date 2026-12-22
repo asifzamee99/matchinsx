@@ -159,7 +159,7 @@ export function TournamentDashboard() {
 
         <div id="table" className="grid scroll-mt-28 grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
           <Section icon={<ListOrdered size={16} />} title="Points table">
-            <StandingsTable rows={stats.standings} ties={stats.ties} />
+            <StandingsTable rows={stats.standings} ties={stats.ties} complete={stats.groupComplete} left={stats.groupLeft} clinch={stats.clinch} />
           </Section>
           <Section icon={<Trophy size={16} />} title="Golden boot">
             <div className="panel p-3">

@@ -26,6 +26,9 @@ live player-auction site and now mainly serves the **Match Centre** for a 5-team
 - Bracket: Semi-final (match 11) = Group 2nd v Group 3rd; Final (match 12) = Group 1st v Winner of match 11.
   Slots use `home_source/away_source` (`GROUP:n`, `WINNER:n`, `LOSER:n`) and fill automatically once the group is
   finished (`resolveSlots` + `syncKnockouts` in the API). `*_manual = true` = admin override, never auto-changed.
+- Table badges (→ Final, → Semi, Q, Out) appear only when mathematically certain: `clinchStatus` tries every
+  W/D/L outcome of the remaining group matches. A `GROUP:n` slot fills before the group ends only if that place is
+  certain; otherwise it waits for the last group match.
 - Kick-off requires both line-ups saved with exactly `players_on_field` (9) starters incl. a goalkeeper
   (position contains GK). Checked in the UI and in the API (`lineupIssues`).
 - Group matches 10-minute halves, Semi 10, Final 15. Times are Bangladesh time (UTC+6).

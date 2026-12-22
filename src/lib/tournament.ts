@@ -462,10 +462,17 @@ export function resolveSlots(teams: Team[], matches: Match[]): Map<string, { hom
   const complete = groupStageComplete(matches);
   const table = complete ? computeTable(teams, matches).rows : [];
   const byNo = new Map(matches.map((m) => [m.match_no, m]));
+  let clinchCache: Map<string, Clinch> | null = null;
+  const clinch = () => (clinchCache ??= clinchStatus(teams, matches));
   const pick = (src: string | undefined): string | null => {
     const s = parseSource(src);
     if (!s) return null;
-    if (s.kind === "GROUP") return complete ? table[s.pos - 1]?.team.id ?? null : null;
+    if (s.kind === "GROUP") {
+      if (complete) return table[s.pos - 1]?.team.id ?? null;
+      // Before the group ends, only a mathematically certain place counts (e.g. 1st clinched with games to spare)
+      for (const [teamId, c] of clinch()) if (c.best === s.pos && c.worst === s.pos) return teamId;
+      return null;
+    }
     const ref = byNo.get(s.matchNo);
     if (!ref) return null;
     const w = matchWinner(ref);
@@ -513,4 +520,85 @@ export function lineupIssues(
     if (!lineup.some((id) => isGoalkeeper({ position: positionOf(id) ?? "" }))) issues.push(`${name} has no goalkeeper in the starting line-up.`);
   }
   return issues;
+}
+
+// ───────────────────────────── What's mathematically decided ─────────────────────────────
+
+export interface Clinch {
+  /** Best and worst final group position still possible on points (a tie on points counts as possibly either place). */
+  best: number;
+  worst: number;
+  remaining: number;
+}
+
+/**
+ * Tries every win / draw / loss outcome of the unfinished group matches (3^n, fine for a 5-team group)
+ * and reports each team's best and worst possible finishing place on points.
+ * A position is only "certain" when worst === best: ties on points are never assumed to break in a team's favour.
+ */
+export function clinchStatus(teams: Team[], matches: Match[]): Map<string, Clinch> {
+  const group = matches.filter((m) => m.stage === "Group" && m.home_team_id && m.away_team_id);
+  const ids = teams.map((t) => t.id);
+  const idx = new Map(ids.map((x, i) => [x, i]));
+  const base = new Array(ids.length).fill(0);
+  const left: [number, number][] = [];
+  const remainingBy = new Array(ids.length).fill(0);
+  for (const m of group) {
+    const h = idx.get(m.home_team_id!);
+    const a = idx.get(m.away_team_id!);
+    if (h == null || a == null) continue;
+    if (m.status === "finished") {
+      if (m.home_score > m.away_score) base[h] += 3;
+      else if (m.home_score < m.away_score) base[a] += 3;
+      else {
+        base[h] += 1;
+        base[a] += 1;
+      }
+    } else {
+      left.push([h, a]);
+      remainingBy[h]++;
+      remainingBy[a]++;
+    }
+  }
+  const best = new Array(ids.length).fill(Infinity);
+  const worst = new Array(ids.length).fill(0);
+  const pts = base.slice();
+  const score = () => {
+    for (let i = 0; i < pts.length; i++) {
+      let above = 0;
+      let atLeast = 0;
+      for (let j = 0; j < pts.length; j++) {
+        if (j === i) continue;
+        if (pts[j] > pts[i]) above++;
+        if (pts[j] >= pts[i]) atLeast++;
+      }
+      best[i] = Math.min(best[i], above + 1);
+      worst[i] = Math.max(worst[i], atLeast + 1);
+    }
+  };
+  if (left.length > 13) {
+    // Too many to enumerate (never the case for 5 teams): claim nothing.
+    ids.forEach((_, i) => {
+      best[i] = 1;
+      worst[i] = ids.length;
+    });
+  } else {
+    const walk = (k: number) => {
+      if (k === left.length) return score();
+      const [h, a] = left[k];
+      pts[h] += 3;
+      walk(k + 1);
+      pts[h] -= 3;
+      pts[a] += 3;
+      walk(k + 1);
+      pts[a] -= 3;
+      pts[h] += 1;
+      pts[a] += 1;
+      walk(k + 1);
+      pts[h] -= 1;
+      pts[a] -= 1;
+    };
+    walk(0);
+  }
+  return new Map(ids.map((x, i) => [x, { best: best[i], worst: worst[i], remaining: remainingBy[i] }]));
 }

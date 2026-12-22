@@ -6,7 +6,7 @@ import { getBrowserSupabase } from "@/lib/supabase-browser";
 import { brandTeam } from "@/lib/brand";
 import type { Player, Team } from "@/lib/types";
 import type { ConnectionStatus } from "./useAuctionData";
-import { computeTable, type Match, type MatchEvent } from "@/lib/tournament";
+import { clinchStatus, computeTable, groupStageComplete, type Match, type MatchEvent } from "@/lib/tournament";
 
 export interface UndoPoint {
   id: number;
@@ -169,6 +169,9 @@ export function useTournamentStats(d: Pick<TournamentData, "teams" | "players" |
     const upcoming = matches.filter((m) => m.status === "scheduled");
     const finished = matches.filter((m) => m.status === "finished");
     const { rows: standings, ties } = computeTable(teams, matches);
+    const groupComplete = groupStageComplete(matches);
+    const groupLeft = matches.filter((m) => m.stage === "Group" && m.status !== "finished").length;
+    const clinch = clinchStatus(teams, matches);
     const captainIds = new Set(teams.map((t) => t.captain_id).filter((x): x is string => Boolean(x)));
 
     const scorers = new Map<string, { id: string; name: string; teamId: string | null; goals: number }>();
@@ -186,7 +189,7 @@ export function useTournamentStats(d: Pick<TournamentData, "teams" | "players" |
     const topScorers = [...scorers.values()].sort((a, b) => b.goals - a.goals || a.name.localeCompare(b.name));
     const totalGoals = finished.concat(active).reduce((s, m) => s + m.home_score + m.away_score, 0);
 
-    return { teamById, playerById, captainIds, eventsByMatch, active, upcoming, finished, standings, ties, topScorers, totalGoals };
+    return { teamById, playerById, captainIds, eventsByMatch, active, upcoming, finished, standings, ties, groupComplete, groupLeft, clinch, topScorers, totalGoals };
   }, [teams, players, matches, events]);
 }
 

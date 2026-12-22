@@ -13,6 +13,7 @@ import {
   TIER_STYLE,
   type Match,
   type MatchEvent,
+  type Clinch,
   type StandingRow,
   type TieGroup,
 } from "@/lib/tournament";
@@ -148,7 +149,39 @@ const TB_STYLE: Record<string, string> = {
   LEVEL: "border-danger/50 bg-danger/10 text-rose-200",
 };
 
-export function StandingsTable({ rows, ties = [] }: { rows: StandingRow[]; ties?: TieGroup[] }) {
+type Fate = "FINAL" | "SEMI" | "Q" | "OUT" | null;
+
+/** Badge only when it is certain: by the final table once the group is over, by exhaustive check before that. */
+function fateOf(i: number, r: StandingRow, complete: boolean, c: Clinch | undefined): Fate {
+  if (complete) return i === 0 ? "FINAL" : i <= 2 ? "SEMI" : "OUT";
+  if (!c) return null;
+  if (c.worst === 1) return "FINAL";
+  if (c.best >= 2 && c.worst <= 3) return "SEMI";
+  if (c.worst <= 3) return "Q";
+  if (c.best > 3) return "OUT";
+  return null;
+}
+
+const FATE: Record<Exclude<Fate, null>, { text: string; cls: string; title: string }> = {
+  FINAL: { text: "→ Final", cls: "border-gold-accent/60 text-amber-200", title: "Certain to finish 1st: straight to the Final" },
+  SEMI: { text: "→ Semi", cls: "border-cyan-accent/60 text-cyan-200", title: "Certain to finish 2nd or 3rd: Semi-final" },
+  Q: { text: "Q", cls: "border-live/60 text-green-200", title: "Certain to finish in the top 3 (Final or Semi-final still open)" },
+  OUT: { text: "Out", cls: "border-steel-500/60 text-steel-400", title: "Can no longer finish in the top 3" },
+};
+
+export function StandingsTable({
+  rows,
+  ties = [],
+  complete = false,
+  left = 0,
+  clinch,
+}: {
+  rows: StandingRow[];
+  ties?: TieGroup[];
+  complete?: boolean;
+  left?: number;
+  clinch?: Map<string, Clinch>;
+}) {
   return (
     <div className="space-y-3">
       <div className="panel overflow-x-auto">
@@ -178,8 +211,14 @@ export function StandingsTable({ rows, ties = [] }: { rows: StandingRow[]; ties?
                 <td className="px-2 py-2.5">
                   <span className="flex items-center gap-2">
                     <TeamLine team={r.team} size={24} />
-                    {i === 0 && r.p > 0 && <span className="chip hidden px-1.5 text-[9px] text-amber-200 md:inline-flex">→ Final</span>}
-                    {(i === 1 || i === 2) && r.p > 0 && <span className="chip hidden px-1.5 text-[9px] text-cyan-200 md:inline-flex">→ Semi</span>}
+                    {(() => {
+                      const f = fateOf(i, r, complete, clinch?.get(r.team.id));
+                      return f ? (
+                        <span className={cn("chip px-1.5 text-[9px]", FATE[f].cls)} title={FATE[f].title}>
+                          {FATE[f].text}
+                        </span>
+                      ) : null;
+                    })()}
                     {r.live && (
                       <span className="chip border-live/50 bg-live/15 px-1.5 text-[9px] text-green-200">
                         <span className="live-dot h-1.5 w-1.5 rounded-full bg-live" />
@@ -229,12 +268,12 @@ export function StandingsTable({ rows, ties = [] }: { rows: StandingRow[]; ties?
           </tbody>
         </table>
       </div>
-      <TiebreakExplainer rows={rows} ties={ties} />
+      <TiebreakExplainer rows={rows} ties={ties} complete={complete} left={left} />
     </div>
   );
 }
 
-function TiebreakExplainer({ rows, ties }: { rows: StandingRow[]; ties: TieGroup[] }) {
+function TiebreakExplainer({ rows, ties, complete, left }: { rows: StandingRow[]; ties: TieGroup[]; complete: boolean; left: number }) {
   const byId = new Map(rows.map((r) => [r.team.id, r]));
   const steps = [
     { k: "Pts", t: "Points", d: "Win 3 · Draw 1 · Loss 0" },
@@ -256,6 +295,11 @@ function TiebreakExplainer({ rows, ties }: { rows: StandingRow[]; ties: TieGroup
           </li>
         ))}
       </ol>
+      <p className="mt-3 text-[11px] text-steel-400">
+        {complete
+          ? "Group stage complete: 1st goes to the Final, 2nd and 3rd meet in the Semi-final."
+          : `Badges appear only when they are mathematically certain: every possible result of the ${left} remaining group match${left === 1 ? "" : "es"} is checked. → Final = certain 1st · → Semi = certain 2nd or 3rd · Q = certain top 3 · Out = can't reach the top 3.`}
+      </p>
       <div className="mt-3 space-y-1.5 text-sm">
         {ties.length === 0 ? (
           <p className="text-steel-400">No teams are level on points right now.</p>
@@ -280,7 +324,13 @@ function TiebreakExplainer({ rows, ties }: { rows: StandingRow[]; ties: TieGroup
                   .{" "}
                 </>
               )}
-              {t.needsShootout.map((g, j) =>
+              {!complete && t.needsShootout.length > 0 && (
+                <span className="text-steel-400">
+                  {listJoin(t.needsShootout.flat().map((x) => x.name))} {t.needsShootout.flat().length === 2 ? "are" : "are all"} still level for now, with{" "}
+                  {left} group match{left === 1 ? "" : "es"} to play.{" "}
+                </span>
+              )}
+              {complete && t.needsShootout.map((g, j) =>
                 g.some((x) => x.tiebreak_rank == null) ? (
                   <span key={j} className="text-rose-200">
                     {listJoin(g.map((x) => x.name))} are still level after head-to-head: a penalty shoot-out will decide.{" "}
