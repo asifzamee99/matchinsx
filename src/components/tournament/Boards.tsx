@@ -18,7 +18,7 @@ import {
   type TieGroup,
 } from "@/lib/tournament";
 import type { TournamentStats } from "@/hooks/useTournamentData";
-import { CaptainBadge, EventMinute, EventText, eventMeta, JerseyNo, Nick, PlayerAvatar, kickoffDay, kickoffTime, MatchClock, ScoreBox, StatusPill, TeamLine, TierChip } from "./parts";
+import { CaptainBadge, EventMinute, EventText, eventMeta, JerseyNo, Nick, PlayerAvatar, useRoster, kickoffDay, kickoffTime, MatchClock, ScoreBox, StatusPill, TeamLine, TierChip } from "./parts";
 
 // ───────────────────────────── Fixtures & schedule ─────────────────────────────
 
@@ -528,6 +528,7 @@ export function UpdatesFeed({
               <EventMinute match={m} e={e} className="w-10" />
               <span className={cn("shrink-0", meta.tone)}>{meta.icon}</span>
               {team && <TeamBadge team={team} size={16} />}
+              {goal && e.player_id && <FeedPhoto id={e.player_id} />}
               <span className="min-w-0 flex-1">
                 {goal && <span className="mr-1 font-bold uppercase text-green-300">Goal!</span>}
                 <EventText e={e} />
@@ -564,4 +565,9 @@ export function TopScorers({ stats }: { stats: Pick<TournamentStats, "topScorers
 
 function playerLabelPlain(p: Player) {
   return p.jersey_no != null ? `#${p.jersey_no} ${p.name}` : p.name;
+}
+
+function FeedPhoto({ id }: { id: string }) {
+  const { playerById } = useRoster();
+  return <PlayerAvatar p={playerById.get(id)} size={26} />;
 }

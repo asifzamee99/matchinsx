@@ -8,7 +8,7 @@ import type { Player, Team } from "@/lib/types";
 import { isGoalkeeper, SHOOTOUT_ROUNDS, shootoutState, sideName, squadOf, tierRank, type Match, type MatchEvent } from "@/lib/tournament";
 import { KickDots } from "./control/Shootout";
 import type { TournamentStats } from "@/hooks/useTournamentData";
-import { CaptainBadge, EventMinute, EventText, eventMeta, JerseyNo, Nick, PlayerAvatar, kickoffDay, kickoffTime, MatchClock, PlayerName, ScoreBox, TierChip } from "./parts";
+import { CaptainBadge, EventMinute, EventText, eventMeta, JerseyNo, Nick, PlayerAvatar, useRoster, kickoffDay, kickoffTime, MatchClock, PlayerName, ScoreBox, TierChip } from "./parts";
 
 interface Props {
   match: Match;
@@ -189,6 +189,7 @@ function Timeline({ match, events }: { match: Match; events: MatchEvent[] }) {
           >
             <EventMinute match={match} e={e} className="w-11" />
             <span className={cn("shrink-0", meta.tone)}>{meta.icon}</span>
+            {(e.type === "GOAL" || e.type === "PENALTY_GOAL" || e.type === "OWN_GOAL") && e.player_id && <EventPhoto id={e.player_id} />}
             <EventText e={e} />
           </li>
         );
@@ -298,4 +299,9 @@ export function LineupColumn({
       <ul className="space-y-0.5">{bench.map((p) => row(p, true))}</ul>
     </div>
   );
+}
+
+function EventPhoto({ id }: { id: string }) {
+  const { playerById } = useRoster();
+  return <PlayerAvatar p={playerById.get(id)} size={28} />;
 }
