@@ -33,6 +33,12 @@ export interface Match {
   max_subs: number | null;
   home_lineup: string[];
   away_lineup: string[];
+  /** Knockout slot sources: "GROUP:2", "WINNER:11", "LOSER:11" or "" (picked by hand). */
+  home_source?: string;
+  away_source?: string;
+  /** true = admin override; automatic sync leaves this side alone. */
+  home_manual?: boolean;
+  away_manual?: boolean;
   notes: string;
   created_at: string;
   updated_at: string;
@@ -411,4 +417,100 @@ export function restFriendlyOrder(rounds: [string, string][][]): { pair: [string
     return false;
   };
   return all.length <= 30 && go() ? out : all;
+}
+
+// ───────────────────────────── Knockout slots ─────────────────────────────
+
+export type SlotSource = { kind: "GROUP"; pos: number } | { kind: "WINNER" | "LOSER"; matchNo: number };
+
+export function parseSource(src: string | null | undefined): SlotSource | null {
+  const m = /^(GROUP|WINNER|LOSER):(\d+)$/.exec((src ?? "").trim().toUpperCase());
+  if (!m) return null;
+  const n = Number(m[2]);
+  return m[1] === "GROUP" ? { kind: "GROUP", pos: n } : { kind: m[1] as "WINNER" | "LOSER", matchNo: n };
+}
+
+const ordinal = (n: number) => `${n}${n % 10 === 1 && n % 100 !== 11 ? "st" : n % 10 === 2 && n % 100 !== 12 ? "nd" : n % 10 === 3 && n % 100 !== 13 ? "rd" : "th"}`;
+
+export function sourceLabel(src: string | null | undefined): string {
+  const s = parseSource(src);
+  if (!s) return "";
+  if (s.kind === "GROUP") return `Group ${ordinal(s.pos)}`;
+  return `${s.kind === "WINNER" ? "Winner" : "Loser"} of match ${s.matchNo}`;
+}
+
+/** Winner of a finished match (penalties count). null = not finished or still level. */
+export function matchWinner(m: Match): string | null {
+  if (m.status !== "finished" || !m.home_team_id || !m.away_team_id) return null;
+  if (m.home_score !== m.away_score) return m.home_score > m.away_score ? m.home_team_id : m.away_team_id;
+  if (m.home_pens != null && m.away_pens != null && m.home_pens !== m.away_pens) return m.home_pens > m.away_pens ? m.home_team_id : m.away_team_id;
+  return null;
+}
+
+export function groupStageComplete(matches: Match[]): boolean {
+  const g = matches.filter((m) => m.stage === "Group");
+  return g.length > 0 && g.every((m) => m.status === "finished");
+}
+
+/**
+ * Which team each auto-synced knockout slot should hold right now.
+ * Group places use the same order as the points table (points → goal difference → head-to-head → shoot-out),
+ * and only once every group match is finished. Returns null for "not decided yet".
+ */
+export function resolveSlots(teams: Team[], matches: Match[]): Map<string, { home?: string | null; away?: string | null }> {
+  const out = new Map<string, { home?: string | null; away?: string | null }>();
+  const complete = groupStageComplete(matches);
+  const table = complete ? computeTable(teams, matches).rows : [];
+  const byNo = new Map(matches.map((m) => [m.match_no, m]));
+  const pick = (src: string | undefined): string | null => {
+    const s = parseSource(src);
+    if (!s) return null;
+    if (s.kind === "GROUP") return complete ? table[s.pos - 1]?.team.id ?? null : null;
+    const ref = byNo.get(s.matchNo);
+    if (!ref) return null;
+    const w = matchWinner(ref);
+    if (!w) return null;
+    return s.kind === "WINNER" ? w : w === ref.home_team_id ? ref.away_team_id : ref.home_team_id;
+  };
+  for (const m of matches) {
+    const r: { home?: string | null; away?: string | null } = {};
+    if (parseSource(m.home_source) && !m.home_manual) r.home = pick(m.home_source);
+    if (parseSource(m.away_source) && !m.away_manual) r.away = pick(m.away_source);
+    if ("home" in r || "away" in r) out.set(m.id, r);
+  }
+  return out;
+}
+
+// ───────────────────────────── Line-up rules ─────────────────────────────
+
+/**
+ * Everything stopping kick-off, in plain words. Empty = ready.
+ * Rule: each side has exactly `players_on_field` starters (9-a-side) including at least one goalkeeper.
+ */
+export function lineupIssues(
+  m: Pick<Match, "home_team_id" | "away_team_id" | "home_lineup" | "away_lineup" | "players_on_field"> &
+    Partial<Pick<Match, "home_label" | "away_label">>,
+  teamName: (id: string | null) => string,
+  positionOf: (playerId: string) => string | undefined,
+): string[] {
+  const issues: string[] = [];
+  for (const side of ["home", "away"] as const) {
+    const teamId = side === "home" ? m.home_team_id : m.away_team_id;
+    if (!teamId) {
+      const label = side === "home" ? m.home_label : m.away_label;
+      issues.push(label ? `${label} is not decided yet. Finish the earlier matches or pick the team in Match settings.` : `${side === "home" ? "Home" : "Away"} team is not set yet.`);
+      continue;
+    }
+    const name = teamName(teamId);
+    const lineup = side === "home" ? m.home_lineup : m.away_lineup;
+    const need = m.players_on_field;
+    if (lineup.length === 0) {
+      issues.push(`${name}: line-up not confirmed (pick ${need} starters and save).`);
+      continue;
+    }
+    if (lineup.length < need) issues.push(`${name} needs ${need - lineup.length} more starter${need - lineup.length === 1 ? "" : "s"} (${lineup.length}/${need}).`);
+    if (lineup.length > need) issues.push(`${name} has ${lineup.length - need} too many starters (${lineup.length}/${need}).`);
+    if (!lineup.some((id) => isGoalkeeper({ position: positionOf(id) ?? "" }))) issues.push(`${name} has no goalkeeper in the starting line-up.`);
+  }
+  return issues;
 }

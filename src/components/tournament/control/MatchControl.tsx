@@ -23,7 +23,7 @@ import {
 import { TeamBadge } from "@/components/ui/TeamBadge";
 import { cn } from "@/lib/format";
 import type { Player, Team } from "@/lib/types";
-import { isGoalkeeper, sideName, squadOf, tierRank, type Match, type MatchEvent } from "@/lib/tournament";
+import { isGoalkeeper, lineupIssues, sideName, squadOf, tierRank, type Match, type MatchEvent } from "@/lib/tournament";
 import type { TournamentStats, UndoPoint } from "@/hooks/useTournamentData";
 import { CaptainBadge, EventMinute, EventText, eventMeta, JerseyNo, MatchClock, playerLabel, ScoreBox, TierChip } from "../parts";
 import { Field, MatchForm } from "./Forms";
@@ -38,14 +38,24 @@ interface Props {
   run: Runner;
   busy: boolean;
   undo: UndoPoint[];
+  matchNos: number[];
 }
 
-export function MatchControl({ match, players, teams, stats, now, run, busy, undo }: Props) {
+export function MatchControl({ match, players, teams, stats, now, run, busy, undo, matchNos }: Props) {
   const events = useMemo(() => stats.eventsByMatch.get(match.id) ?? [], [stats.eventsByMatch, match.id]);
   const home = match.home_team_id ? stats.teamById.get(match.home_team_id) : undefined;
   const away = match.away_team_id ? stats.teamById.get(match.away_team_id) : undefined;
   const [showSettings, setShowSettings] = useState(false);
   const [note, setNote] = useState("");
+  const kickoffIssues = useMemo(
+    () =>
+      lineupIssues(
+        match,
+        (tid) => (tid && stats.teamById.get(tid)?.name) || "Team",
+        (pid) => stats.playerById.get(pid)?.position,
+      ),
+    [match, stats.teamById, stats.playerById],
+  );
   const clock = (op: string, extra: Record<string, unknown> = {}, msg?: string) => run({ action: "clock", matchId: match.id, op, ...extra }, msg);
 
   return (
@@ -64,7 +74,12 @@ export function MatchControl({ match, players, teams, stats, now, run, busy, und
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2 border-t border-steel-600/30 pt-4">
           {(match.status === "scheduled" || match.status === "postponed") && (
             <>
-              <button className="btn btn-success" disabled={busy || match.status === "postponed"} onClick={() => clock("start", {}, "Kick-off! Clock running.")}>
+              <button
+                className="btn btn-success"
+                disabled={busy || match.status === "postponed" || kickoffIssues.length > 0}
+                title={kickoffIssues.length ? "Both line-ups must be complete first" : "Start the match clock"}
+                onClick={() => clock("start", {}, "Kick-off! Clock running.")}
+              >
                 <Play size={16} /> Kick off
               </button>
               {match.status === "scheduled" ? (
@@ -151,6 +166,29 @@ export function MatchControl({ match, players, teams, stats, now, run, busy, und
           )}
         </div>
 
+        {(match.status === "scheduled" || match.status === "postponed") && (
+          <div
+            role="status"
+            className={cn(
+              "mt-3 rounded-lg border px-3 py-2 text-sm",
+              kickoffIssues.length ? "border-amber-400/50 bg-amber-400/10 text-amber-100" : "border-live/40 bg-live/10 text-green-200",
+            )}
+          >
+            {kickoffIssues.length ? (
+              <>
+                <div className="font-semibold">Cannot start match yet ({match.players_on_field}-a-side line-ups needed):</div>
+                <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                  {kickoffIssues.map((i) => (
+                    <li key={i}>{i}</li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <>Both line-ups confirmed: {match.players_on_field} starters each, goalkeepers in. Ready to kick off.</>
+            )}
+          </div>
+        )}
+
         {(match.period === 5 || match.home_pens != null) && <PensEditor match={match} run={run} busy={busy} />}
 
         <UndoResetBar match={match} undo={undo} run={run} busy={busy} onReset={() => clock("reset", {}, "Match reset to its starting state. Undo brings it back.")} />
@@ -199,7 +237,7 @@ export function MatchControl({ match, players, teams, stats, now, run, busy, und
         </button>
         {showSettings && (
           <div className="mt-4 space-y-4">
-            <MatchForm match={match} teams={teams} run={run} busy={busy} />
+            <MatchForm key={match.updated_at} match={match} teams={teams} run={run} busy={busy} matchNos={matchNos} />
           </div>
         )}
       </div>

@@ -1,7 +1,11 @@
 import { adminRoute, check, HttpError, readJson } from "@/lib/api";
 import { getAdminSupabase } from "@/lib/supabase-admin";
+import type { Team } from "@/lib/types";
 import {
   elapsedSec,
+  lineupIssues,
+  parseSource,
+  resolveSlots,
   GOAL_TYPES,
   periodBounds,
   restFriendlyOrder,
@@ -111,7 +115,7 @@ async function generateFixtures(b: Body) {
   const slot = int(b.slotMinutes, 50)!;
   const perDay = Math.max(1, int(b.perDay, 6)!);
   const half = int(b.halfMinutes, 20)!;
-  const onField = int(b.playersOnField, 7)!;
+  const onField = int(b.playersOnField, 9)!;
   if (slot < 10 || slot > 300) throw new HttpError(400, "Slot length must be 10–300 minutes.");
 
   const existing = check(await db().from("matches").select("id,status")) as { id: string; status: string }[];
@@ -173,13 +177,43 @@ async function saveMatch(b: Body) {
     venue: str(b.venue, 120),
     half_minutes: Math.min(60, Math.max(1, int(b.half_minutes, 20)!)),
     et_minutes: Math.min(30, Math.max(1, int(b.et_minutes, 5)!)),
-    players_on_field: Math.min(11, Math.max(3, int(b.players_on_field, 7)!)),
+    players_on_field: Math.min(11, Math.max(3, int(b.players_on_field, 9)!)),
     max_subs: int(b.max_subs, null),
     notes: str(b.notes, 500),
   };
+  // Knockout slot sources and manual overrides (only sent by the current form)
+  for (const side of ["home", "away"] as const) {
+    if (has(b, `${side}_source`)) {
+      const src = str(b[`${side}_source`], 20).toUpperCase();
+      if (src && !parseSource(src)) throw new HttpError(400, "Unknown slot source.");
+      row[`${side}_source`] = src;
+    }
+    if (has(b, `${side}_manual`)) row[`${side}_manual`] = Boolean(b[`${side}_manual`]);
+  }
   if (b.id) {
     const matchId = id(b.id);
     const m = await getMatch(matchId);
+    // Status from the form: only between Scheduled and Postponed (Live / Full-time go through the clock buttons)
+    if (has(b, "status")) {
+      const st = str(b.status, 20);
+      if (st !== m.status) {
+        if (!["scheduled", "postponed"].includes(st) || !["scheduled", "postponed"].includes(m.status)) {
+          throw new HttpError(400, "Use Kick off / Full-time to start or finish a match. The form only switches Scheduled ↔ Postponed.");
+        }
+        row.status = st as Match["status"];
+      }
+    }
+    // A team picked in a slot that has a source becomes a manual override automatically
+    for (const side of ["home", "away"] as const) {
+      const key = `${side}_team_id` as const;
+      const src = (row[`${side}_source`] as string | undefined) ?? m[`${side}_source`] ?? "";
+      if (src && !has(b, `${side}_manual`) && row[key] !== m[key]) row[`${side}_manual`] = true;
+    }
+    if (m.status !== "scheduled" && m.status !== "postponed") {
+      for (const side of ["home", "away"] as const) {
+        if (row[`${side}_team_id`] !== m[`${side}_team_id`]) throw new HttpError(400, "Teams can't be changed once a match has kicked off. Reset the match first.");
+      }
+    }
     // Changing a team clears that side's lineup (those players no longer belong to it).
     if (m.home_team_id !== home) row.home_lineup = [];
     if (m.away_team_id !== away) row.away_lineup = [];
@@ -205,6 +239,18 @@ async function clock(b: Body) {
     case "start": {
       if (m.status !== "scheduled" && m.status !== "postponed") throw new HttpError(400, "This match has already kicked off.");
       if (!m.home_team_id || !m.away_team_id) throw new HttpError(400, "Set both teams before kick-off.");
+      {
+        // 9-a-side rule: both line-ups saved with exactly players_on_field starters, including a goalkeeper
+        const ids = [...m.home_lineup, ...m.away_lineup];
+        const rows = ids.length
+          ? (check(await db().from("players").select("id,position").in("id", ids)) as { id: string; position: string }[])
+          : [];
+        const pos = new Map(rows.map((r) => [r.id, r.position]));
+        const teams = check(await db().from("teams").select("id,name").in("id", [m.home_team_id, m.away_team_id])) as { id: string; name: string }[];
+        const names = new Map(teams.map((t) => [t.id, t.name]));
+        const issues = lineupIssues(m, (tid) => (tid && names.get(tid)) || "Team", (pid) => pos.get(pid));
+        if (issues.length) throw new HttpError(400, `Cannot start match: ${issues.join(" ")}`);
+      }
       await patchMatch(m.id, {
         status: "live",
         period: 1,
@@ -493,7 +539,13 @@ async function resetTournament(b: Body) {
     };
     check(await db().from("matches").update(initial).in("id", ids));
     // Knockout ties go back to their placeholders ("2nd place", "Semi-final winner"…)
-    check(await db().from("matches").update({ home_team_id: null, away_team_id: null }).neq("stage", "Group").in("id", ids));
+    check(
+      await db()
+        .from("matches")
+        .update({ home_team_id: null, away_team_id: null, home_manual: false, away_manual: false })
+        .neq("stage", "Group")
+        .in("id", ids),
+    );
   }
   check(await db().from("teams").update({ tiebreak_rank: null }).not("id", "is", null));
   return { reset: ids.length };
@@ -752,6 +804,41 @@ async function setTiebreak(b: Body) {
   }
 }
 
+// ───────────────────────────── knockout auto-sync ─────────────────────────────
+
+/**
+ * Fills knockout slots ("Group 2nd", "Winner of match 11"…) from the table and results.
+ * Skips manual overrides and matches that have kicked off. Clears an auto slot when its source is no longer decided
+ * (e.g. a group match was reopened). Returns a list of what changed.
+ */
+async function syncKnockouts(): Promise<string[]> {
+  const [teams, matches] = await Promise.all([
+    db().from("teams").select("*").then((r) => check(r) as Team[]),
+    db().from("matches").select("*").then((r) => check(r) as Match[]),
+  ]);
+  const want = resolveSlots(teams, matches);
+  const names = new Map(teams.map((t) => [t.id, t.name]));
+  const changes: string[] = [];
+  for (const m of matches) {
+    const w = want.get(m.id);
+    if (!w || (m.status !== "scheduled" && m.status !== "postponed")) continue;
+    const patch: Partial<Match> = {};
+    for (const side of ["home", "away"] as const) {
+      if (!(side in w)) continue;
+      const next = w[side] ?? null;
+      if (next === m[`${side}_team_id`]) continue;
+      patch[`${side}_team_id`] = next;
+      patch[`${side}_lineup`] = [];
+      changes.push(`Match ${m.match_no} ${side}: ${next ? names.get(next) : "back to TBD"}`);
+    }
+    if (Object.keys(patch).length) await patchMatch(m.id, patch);
+  }
+  return changes;
+}
+
+/** Actions that can change standings or results, after which knockout slots are re-synced. */
+const SYNC_AFTER = new Set(["clock", "event", "event_update", "delete_event", "undo", "pens", "tiebreak", "save_match", "reset_tournament", "team_update"]);
+
 /** Which match an action touches, and how it reads in the undo button. */
 async function undoTarget(b: Body): Promise<{ matchId: string; label: string } | null> {
   switch (b.action) {
@@ -792,7 +879,17 @@ export const POST = adminRoute(async (req) => {
   // Undo history is best-effort: if the table is missing (update-2 SQL not run yet) the action still goes ahead.
   const snapId = target ? await snapshot(target.matchId, target.label).catch(() => null) : null;
   try {
-    return await run(b);
+    const result = await run(b);
+    if (b.action !== "sync_fixtures" && SYNC_AFTER.has(String(b.action))) {
+      // Best-effort: a sync problem must never undo the action itself
+      try {
+        const synced = await syncKnockouts();
+        if (synced.length) return { ...(typeof result === "object" && result ? result : {}), synced };
+      } catch {
+        /* columns missing until update-4 SQL is run */
+      }
+    }
+    return result;
   } catch (err) {
     // The change was refused, so its undo point is meaningless.
     if (snapId) await db().from("match_undo").delete().eq("id", snapId);
@@ -823,6 +920,8 @@ async function run(b: Body) {
       return setPens(b);
     case "undo":
       return undo(b);
+    case "sync_fixtures":
+      return { synced: await syncKnockouts() };
     case "reset_tournament":
       return resetTournament(b);
     case "player_update":

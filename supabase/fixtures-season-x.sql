@@ -13,7 +13,7 @@ begin
 
   insert into public.matches
     (match_no, stage, round_label, home_team_id, away_team_id, home_label, away_label, kickoff_at, venue, half_minutes, et_minutes, players_on_field)
-  select f.no, f.stage, f.round, h.id, a.id, f.hl, f.al, f.ko::timestamptz, '', f.half, 5, 7
+  select f.no, f.stage, f.round, h.id, a.id, f.hl, f.al, f.ko::timestamptz, '', f.half, 5, 9
   from (values
     ( 1, 'Group',      'Day 1',      'Royal Armada',  'Sea Raptors',   '',          '',                  '2026-12-25 14:15+06', 10),
     ( 2, 'Group',      'Day 1',      'Sea Wolves',    'Thunder Fleet', '',          '',                  '2026-12-25 14:45+06', 10),

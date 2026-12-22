@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useMemo, useState } from "react";
-import { CalendarDays, Eye, ListOrdered, LogOut, Plus, RotateCcw, Shirt, Wand2 } from "lucide-react";
+import { CalendarDays, Eye, ListOrdered, LogOut, Plus, RefreshCw, RotateCcw, Shirt, Wand2 } from "lucide-react";
 import { adminFetch } from "@/lib/admin-client";
 import { cn } from "@/lib/format";
 import { useNow, useTournamentData, useTournamentStats } from "@/hooks/useTournamentData";
@@ -31,8 +31,13 @@ export function ControlPanel({ onLogout }: { onLogout: () => void }) {
   const run: Runner = useCallback(async (body, okMsg) => {
     setBusy(true);
     try {
-      const res = await adminFetch<{ id?: string } | null>("/api/tournament", { body });
-      if (okMsg) setToast({ kind: "ok", text: okMsg });
+      const res = await adminFetch<{ id?: string; synced?: string[] } | null>("/api/tournament", { body });
+      const synced = res && typeof res === "object" && Array.isArray(res.synced) ? res.synced : [];
+      if (body.action === "sync_fixtures") {
+        setToast({ kind: "ok", text: synced.length ? `Fixtures updated: ${synced.join(" · ")}` : "Fixtures already match the standings. Nothing to change." });
+      } else if (okMsg || synced.length) {
+        setToast({ kind: "ok", text: [okMsg, synced.length ? `Fixtures updated: ${synced.join(" · ")}` : ""].filter(Boolean).join(" ") });
+      }
       if (res && typeof res === "object" && res.id && body.action === "save_match" && !body.id) {
         setSelId(res.id);
         setMode("match");
@@ -43,7 +48,7 @@ export function ControlPanel({ onLogout }: { onLogout: () => void }) {
       return false;
     } finally {
       setBusy(false);
-      window.setTimeout(() => setToast(null), 3800);
+      window.setTimeout(() => setToast(null), 6000);
     }
   }, []);
 
@@ -90,6 +95,14 @@ export function ControlPanel({ onLogout }: { onLogout: () => void }) {
               </button>
               <button className={cn("btn text-xs", mode === "table" && "border-cyan-accent")} onClick={() => setMode("table")}>
                 <ListOrdered size={14} /> Table
+              </button>
+              <button
+                className="btn col-span-2 text-xs"
+                disabled={busy}
+                title="Fill Semi-final / Final slots from the current table and results"
+                onClick={() => run({ action: "sync_fixtures" })}
+              >
+                <RefreshCw size={14} /> Recalculate / sync fixtures
               </button>
               <button className={cn("btn col-span-2 text-xs text-rose-200", mode === "reset" && "border-danger")} onClick={() => setMode("reset")}>
                 <RotateCcw size={14} /> Reset tournament
@@ -151,7 +164,7 @@ export function ControlPanel({ onLogout }: { onLogout: () => void }) {
           {mode === "new" && (
             <div className="panel p-4">
               <h2 className="display mb-3 text-xl font-bold uppercase text-white">New match</h2>
-              <MatchForm teams={teams} run={run} busy={busy} />
+              <MatchForm teams={teams} run={run} busy={busy} matchNos={matches.map((m) => m.match_no)} />
             </div>
           )}
           {mode === "squads" && <SquadManager teams={teams} players={players} run={run} busy={busy} />}
@@ -169,6 +182,7 @@ export function ControlPanel({ onLogout }: { onLogout: () => void }) {
                 run={run}
                 busy={busy}
                 undo={undo.filter((u) => u.match_id === selected.id)}
+                matchNos={matches.map((m) => m.match_no)}
               />
             ) : (
               <div className="panel p-8 text-center text-sm text-steel-400">Pick a match on the left, or generate the fixtures.</div>

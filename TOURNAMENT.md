@@ -92,3 +92,15 @@ Everything can now be changed from Control → **Squads**:
 - Match log: the pencil on any goal, card, sub or update lets you fix the minute, scorer, assist, goal type
   (goal / penalty / own goal), card colour or note. Score recalculates; Undo works on edits too.
 - Match details (teams, kick-off, venue, half length, players on pitch, subs) are in each match's **Match settings**.
+
+## Update 4 (22 Dec 2026): knockout auto-sync, manual overrides, 9-a-side line-up check
+
+Run `supabase/update-4-knockout-sync.sql` once.
+- Semi-final and Final fill in by themselves when the last group match reaches full-time (and the Final's second
+  slot when the Semi-final finishes, penalties included). Reopening a group match puts them back to TBD.
+- Control panel sidebar: **Recalculate / sync fixtures** does the same on demand.
+- Match settings → each side: *Team comes from* (Group 1st… / Winner of match N / Picked by hand) and
+  **Auto-sync from standings** vs **Manual override**. A manual pick is never overwritten. Status can be switched
+  Scheduled ↔ Postponed there; Live and Full-time stay on the clock buttons.
+- **Kick off** is locked until both teams have exactly 9 starters saved, each including a goalkeeper. The panel says
+  exactly what's missing. The server refuses it too.

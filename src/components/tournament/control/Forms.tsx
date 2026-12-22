@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Save, Trash2, Wand2 } from "lucide-react";
 import type { Team } from "@/lib/types";
-import { STAGES, type Match } from "@/lib/tournament";
+import { sourceLabel, STAGES, type Match } from "@/lib/tournament";
 import type { Runner } from "./ControlPanel";
 
 /** ISO → value for <input type="datetime-local"> in the device's time zone. */
@@ -23,7 +23,7 @@ export function FixtureTools({ run, busy, hasFixtures }: { run: Runner; busy: bo
   const [slot, setSlot] = useState(50);
   const [perDay, setPerDay] = useState(6);
   const [half, setHalf] = useState(20);
-  const [onField, setOnField] = useState(7);
+  const [onField, setOnField] = useState(9);
   const [venue, setVenue] = useState("");
   const [includeFinal, setIncludeFinal] = useState(true);
   const [replace, setReplace] = useState(false);
@@ -93,7 +93,20 @@ export function FixtureTools({ run, busy, hasFixtures }: { run: Runner; busy: bo
   );
 }
 
-export function MatchForm({ match, teams, run, busy }: { match?: Match; teams: Team[]; run: Runner; busy: boolean }) {
+export function MatchForm({
+  match,
+  teams,
+  run,
+  busy,
+  matchNos = [],
+}: {
+  match?: Match;
+  teams: Team[];
+  run: Runner;
+  busy: boolean;
+  /** Match numbers that can feed a "Winner of match N" slot. */
+  matchNos?: number[];
+}) {
   const [f, setF] = useState(() => ({
     match_no: match?.match_no ?? 0,
     stage: match?.stage ?? "Group",
@@ -106,34 +119,103 @@ export function MatchForm({ match, teams, run, busy }: { match?: Match; teams: T
     venue: match?.venue ?? "",
     half_minutes: match?.half_minutes ?? 20,
     et_minutes: match?.et_minutes ?? 5,
-    players_on_field: match?.players_on_field ?? 7,
+    players_on_field: match?.players_on_field ?? 9,
     max_subs: match?.max_subs == null ? "" : String(match.max_subs),
     notes: match?.notes ?? "",
+    home_source: match?.home_source ?? "",
+    away_source: match?.away_source ?? "",
+    home_manual: match?.home_manual ?? false,
+    away_manual: match?.away_manual ?? false,
+    status: match?.status ?? "scheduled",
   }));
+  const started = Boolean(match && match.status !== "scheduled" && match.status !== "postponed");
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((p) => ({ ...p, [k]: v }));
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  const teamSelect = (k: "home_team_id" | "away_team_id") => (
-    <select className="input" value={f[k]} onChange={(e) => set(k, e.target.value)}>
-      <option value="">— TBD —</option>
-      {teams.map((t) => (
-        <option key={t.id} value={t.id}>
-          {t.name}
-        </option>
-      ))}
-    </select>
-  );
+  const sourceOptions = [
+    ...[1, 2, 3, 4, 5].map((n) => `GROUP:${n}`),
+    ...matchNos.filter((n) => n !== f.match_no).flatMap((n) => [`WINNER:${n}`, `LOSER:${n}`]),
+  ];
+
+  /** One side of the fixture: where the team comes from, and the team itself. */
+  const slot = (side: "home" | "away") => {
+    const tk = `${side}_team_id` as const;
+    const sk = `${side}_source` as const;
+    const mk = `${side}_manual` as const;
+    const auto = Boolean(f[sk]) && !f[mk];
+    return (
+      <div className="space-y-2 rounded-lg border border-steel-600/40 bg-abyss/30 p-3">
+        <div className="panel-title text-[11px]">{side === "home" ? "Home" : "Away"} slot</div>
+        <Field label="Team comes from">
+          <select
+            className="input"
+            value={f[sk]}
+            disabled={started}
+            onChange={(e) => setF((p) => ({ ...p, [sk]: e.target.value, [mk]: e.target.value ? false : p[mk] }))}
+          >
+            <option value="">Picked by hand</option>
+            {sourceOptions.map((o) => (
+              <option key={o} value={o}>
+                {sourceLabel(o)}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {f[sk] && (
+          <div className="flex gap-1 rounded-lg border border-steel-600/40 bg-abyss/40 p-1 text-xs">
+            <button
+              type="button"
+              disabled={started}
+              onClick={() => set(mk, false)}
+              className={`flex-1 rounded-md px-2 py-1 font-semibold ${auto ? "bg-cyan-accent/15 text-cyan-200" : "text-steel-400"}`}
+            >
+              Auto-sync from standings
+            </button>
+            <button
+              type="button"
+              disabled={started}
+              onClick={() => set(mk, true)}
+              className={`flex-1 rounded-md px-2 py-1 font-semibold ${!auto ? "bg-gold-accent/15 text-amber-200" : "text-steel-400"}`}
+            >
+              Manual override
+            </button>
+          </div>
+        )}
+        <Field label="Team" hint={auto ? `Filled automatically: ${sourceLabel(f[sk])}` : started ? "Locked after kick-off" : undefined}>
+          <select className="input" value={f[tk]} disabled={auto || started} onChange={(e) => set(tk, e.target.value)}>
+            <option value="">— TBD —</option>
+            {teams.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Placeholder text" hint="Shown while the team is TBD">
+          <input className="input" value={f[`${side}_label`]} onChange={(e) => set(`${side}_label`, e.target.value)} placeholder={side === "home" ? "2nd place" : "3rd place"} />
+        </Field>
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-3">
+      <div className="grid gap-3 md:grid-cols-2">
+        {slot("home")}
+        {slot("away")}
+      </div>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Field label="Home team">{teamSelect("home_team_id")}</Field>
-        <Field label="Away team">{teamSelect("away_team_id")}</Field>
-        <Field label="Home placeholder" hint="Shown while TBD">
-          <input className="input" value={f.home_label} onChange={(e) => set("home_label", e.target.value)} placeholder="Group 1st" />
-        </Field>
-        <Field label="Away placeholder" hint="Shown while TBD">
-          <input className="input" value={f.away_label} onChange={(e) => set("away_label", e.target.value)} placeholder="Group 2nd" />
+        <Field label="Status" hint={started ? "Use the clock buttons for live / full-time" : undefined}>
+          <select className="input" value={f.status} disabled={started} onChange={(e) => set("status", e.target.value as Match["status"])}>
+            {started ? (
+              <option value={f.status}>{f.status === "finished" ? "Full-time" : "Live / in progress"}</option>
+            ) : (
+              <>
+                <option value="scheduled">Scheduled</option>
+                <option value="postponed">Postponed</option>
+              </>
+            )}
+          </select>
         </Field>
         <Field label="Kick-off">
           <input type="datetime-local" className="input" value={f.kickoff_at} onChange={(e) => set("kickoff_at", e.target.value)} />
@@ -173,7 +255,14 @@ export function MatchForm({ match, teams, run, busy }: { match?: Match; teams: T
           disabled={busy}
           onClick={() =>
             run(
-              { action: "save_match", id: match?.id, ...f, kickoff_at: fromLocalInput(f.kickoff_at), max_subs: f.max_subs === "" ? null : +f.max_subs },
+              {
+                action: "save_match",
+                id: match?.id,
+                ...f,
+                status: match && !started ? f.status : undefined,
+                kickoff_at: fromLocalInput(f.kickoff_at),
+                max_subs: f.max_subs === "" ? null : +f.max_subs,
+              },
               match ? "Match updated." : "Match created.",
             )
           }
