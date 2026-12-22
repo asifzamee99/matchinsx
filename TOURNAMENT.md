@@ -116,3 +116,6 @@ Run `supabase/update-5-stats-penalties-shootout.sql` once.
 - **Shoot-out** (level Semi-final or Final only): after the last period press **Penalty shoot-out**, pick who kicks
   first and the keepers, then tap kicker → result for each kick. Only players on the pitch at the final whistle can
   kick. When it's decided press **Confirm result & full-time**; the winner moves on automatically.
+
+- **Player photos**: Control → Squads → Edit on a player → Photo → choose an image, crop it square, Save. Stored in
+  this project's Supabase storage (`player-photos` bucket) and shown everywhere straight away.

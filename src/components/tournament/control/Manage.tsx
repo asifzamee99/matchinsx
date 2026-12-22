@@ -10,6 +10,8 @@ import type { TournamentStats } from "@/hooks/useTournamentData";
 import { StandingsTable } from "../Boards";
 import { CaptainBadge, Nick, TierChip } from "../parts";
 import { Field } from "./Forms";
+import { PhotoEditor } from "@/components/admin/PhotoEditor";
+import { adminFetch } from "@/lib/admin-client";
 import type { Runner } from "./ControlPanel";
 
 // ───────────────────────────── Squads: numbers, captains, extra players ─────────────────────────────
@@ -53,7 +55,7 @@ export function SquadManager({ teams, players, run, busy }: { teams: Team[]; pla
         <ul className="divide-y divide-steel-600/20">
           {squad.map((p) => (
             <SquadRow
-              key={`${p.id}-${p.jersey_no ?? ""}-${p.updated_at}`}
+              key={`${p.id}-${p.jersey_no ?? ""}`}
               p={p}
               teams={teams}
               isCaptain={team.captain_id === p.id}
@@ -201,6 +203,37 @@ function PlayerEditor({ p, teams, run, busy, onDone }: { p: Player; teams: Team[
     base_price: String(p.base_price ?? 0),
   });
   const [del, setDel] = useState("");
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoMsg, setPhotoMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  async function uploadPhoto(blob: Blob) {
+    setPhotoBusy(true);
+    setPhotoMsg(null);
+    try {
+      const form = new FormData();
+      form.append("id", p.id);
+      form.append("file", blob, `photo.${blob.type === "image/webp" ? "webp" : "jpg"}`);
+      await adminFetch("/api/admin/photo", { form });
+      setPhotoMsg({ ok: true, text: `Photo saved (${Math.round(blob.size / 1024)} KB). It shows on the site straight away.` });
+    } catch (err) {
+      setPhotoMsg({ ok: false, text: err instanceof Error ? err.message : "Upload failed." });
+    } finally {
+      setPhotoBusy(false);
+    }
+  }
+
+  async function removePhoto() {
+    setPhotoBusy(true);
+    setPhotoMsg(null);
+    try {
+      await adminFetch(`/api/admin/photo?id=${encodeURIComponent(p.id)}`, { method: "DELETE" });
+      setPhotoMsg({ ok: true, text: "Photo removed." });
+    } catch (err) {
+      setPhotoMsg({ ok: false, text: err instanceof Error ? err.message : "Could not remove the photo." });
+    } finally {
+      setPhotoBusy(false);
+    }
+  }
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }));
   const fromAuction = (p.sold_price ?? 0) > 0 || p.base_price > 0;
   const moving = f.team_id !== p.team_id;
@@ -225,6 +258,11 @@ function PlayerEditor({ p, teams, run, busy, onDone }: { p: Player; teams: Team[
 
   return (
     <div className="mt-3 space-y-3 rounded-lg border border-cyan-accent/30 bg-abyss/40 p-3">
+      <div className="rounded-lg border border-steel-600/40 bg-navy-950/40 p-3">
+        <div className="panel-title mb-2 text-[11px]">Photo</div>
+        <PhotoEditor name={p.name} currentUrl={p.photo_url} onPhoto={uploadPhoto} onRemove={p.photo_url ? removePhoto : undefined} busy={photoBusy} />
+        {photoMsg && <p className={cn("mt-2 text-xs", photoMsg.ok ? "text-green-300" : "text-rose-300")}>{photoMsg.text}</p>}
+      </div>
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <Field label="Full name">
           <input className="input" value={f.name} onChange={set("name")} />
