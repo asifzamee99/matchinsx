@@ -3,7 +3,7 @@
 
 import Link from "next/link";
 import { useMemo, useState, type ReactNode } from "react";
-import { Activity, CalendarDays, Crown, Gavel, ListOrdered, Lock, Radio, Shirt, Trophy } from "lucide-react";
+import { Activity, BarChart3, CalendarDays, Crown, Gavel, ListOrdered, Lock, Radio, Shirt } from "lucide-react";
 import { LiveIndicator } from "@/components/ui/LiveIndicator";
 import { SoundToggle } from "@/components/ui/SoundToggle";
 import { TeamBadge } from "@/components/ui/TeamBadge";
@@ -18,7 +18,7 @@ import { useNow, useTournamentData, useTournamentStats, type TournamentStats } f
 import { sideName, type Match } from "@/lib/tournament";
 import type { Team } from "@/lib/types";
 import { MatchCentre } from "./MatchCentre";
-import { FixtureList, SquadBoard, StandingsTable, TopScorers, UpdatesFeed } from "./Boards";
+import { FixtureList, SquadBoard, StandingsTable, UpdatesFeed } from "./Boards";
 import { Countdown, kickoffDay, kickoffTime, RosterContext, TeamLine } from "./parts";
 import { GoalFlash } from "./GoalFlash";
 
@@ -109,6 +109,9 @@ export function TournamentDashboard() {
               {n.label}
             </a>
           ))}
+          <Link href="/tournament/stats" className="chip gap-1.5 px-3 py-1 text-[11px] hover:border-cyan-accent/60 hover:text-cyan-200">
+            <BarChart3 size={14} /> Stats
+          </Link>
           <Link href="/auction" className="chip gap-1.5 px-3 py-1 text-[11px] sm:hidden">
             <Gavel size={14} /> Auction
           </Link>
@@ -161,10 +164,20 @@ export function TournamentDashboard() {
           <Section icon={<ListOrdered size={16} />} title="Points table">
             <StandingsTable rows={stats.standings} ties={stats.ties} complete={stats.groupComplete} left={stats.groupLeft} clinch={stats.clinch} />
           </Section>
-          <Section icon={<Trophy size={16} />} title="Golden boot">
-            <div className="panel p-3">
-              <TopScorers stats={stats} />
-            </div>
+          <Section icon={<BarChart3 size={16} />} title="Player stats">
+            <Link href="/tournament/stats" className="panel block p-4 transition-colors hover:bg-navy-800/60">
+              <div className="text-sm text-steel-300">
+                Goals, assists, minutes, clean sheets, penalties, cards and shoot-outs for every player, sortable by team and position.
+              </div>
+              {stats.topScorers[0] && (
+                <div className="mt-3 text-xs text-steel-400">
+                  Top scorer: <span className="font-semibold text-white">{stats.topScorers[0].name}</span> ({stats.topScorers[0].goals})
+                </div>
+              )}
+              <div className="btn btn-primary mt-3 w-full justify-center">
+                <BarChart3 size={15} /> Open player stats
+              </div>
+            </Link>
           </Section>
         </div>
 

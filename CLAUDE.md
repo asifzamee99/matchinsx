@@ -31,6 +31,16 @@ live player-auction site and now mainly serves the **Match Centre** for a 5-team
   certain; otherwise it waits for the last group match.
 - Kick-off requires both line-ups saved with exactly `players_on_field` (9) starters incl. a goalkeeper
   (position contains GK). Checked in the UI and in the API (`lineupIssues`).
+- Minutes played come from `home_start/away_start` (line-up snapshot at kick-off) + SUB/RED events; older matches
+  without a snapshot are rebuilt by reversing subs/reds (`src/lib/stats.ts`). Goalkeeper per side = `*_keeper`
+  (passes to the incoming player when the keeper is subbed off); clean sheet = keeper(s) of a finished match with 0
+  conceded in normal/extra time.
+- In-match penalties: `PENALTY_GOAL` / `PENALTY_MISSED` / `PENALTY_SAVED` events; taker = player_id, keeper (saves) =
+  related_player_id, `conceded_by_id` = defender. Logged via the `penalty` action.
+- Shoot-outs: Semi-final/Final only, level score. Kicks in `shootout_kicks` (separate from match stats); best of 5 then
+  sudden death; only players on the pitch at the end (current line-up) may kick, no repeats until all have kicked.
+  `shootout_finish` sets pens + full-time and the winner syncs into the next fixture.
+- `/tournament/stats` = player stats page. Player photos live in `public/players/*.webp` (copied from the auction site).
 - Group matches 10-minute halves, Semi 10, Final 15. Times are Bangladesh time (UTC+6).
 
 ## Working rules

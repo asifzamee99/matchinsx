@@ -104,3 +104,15 @@ Run `supabase/update-4-knockout-sync.sql` once.
   Scheduled ↔ Postponed there; Live and Full-time stay on the clock buttons.
 - **Kick off** is locked until both teams have exactly 9 starters saved, each including a goalkeeper. The panel says
   exactly what's missing. The server refuses it too.
+
+## Update 5 (23 Dec 2026): player stats, penalties, shoot-outs, photos
+
+Run `supabase/update-5-stats-penalties-shootout.sql` once.
+- **Stats page** (`/tournament/stats`, "Stats" in the menu): goals, assists, G+A, minutes, goals per match, penalties
+  conceded / saved, clean sheets, cards; sortable, filter by team / position / name. Shoot-outs in their own table.
+- **Line-ups**: press **GK** on the goalkeeper when saving a line-up (else the player listed as GK is used).
+- **Penalty during a match**: tap **Penalty to XX** under the team's GOAL button → who conceded it → Scored / Missed /
+  Saved → who took it (→ which keeper saved it). Editable and undoable in the match log.
+- **Shoot-out** (level Semi-final or Final only): after the last period press **Penalty shoot-out**, pick who kicks
+  first and the keepers, then tap kicker → result for each kick. Only players on the pitch at the final whistle can
+  kick. When it's decided press **Confirm result & full-time**; the winner moves on automatically.

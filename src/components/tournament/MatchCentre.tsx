@@ -5,14 +5,15 @@ import { ArrowDownLeft, ArrowUpRight, Goal, MapPin, Square } from "lucide-react"
 import { TeamBadge } from "@/components/ui/TeamBadge";
 import { cn } from "@/lib/format";
 import type { Player, Team } from "@/lib/types";
-import { isGoalkeeper, sideName, squadOf, tierRank, type Match, type MatchEvent } from "@/lib/tournament";
+import { isGoalkeeper, SHOOTOUT_ROUNDS, shootoutState, sideName, squadOf, tierRank, type Match, type MatchEvent } from "@/lib/tournament";
+import { KickDots } from "./control/Shootout";
 import type { TournamentStats } from "@/hooks/useTournamentData";
-import { CaptainBadge, EventMinute, EventText, eventMeta, JerseyNo, Nick, kickoffDay, kickoffTime, MatchClock, PlayerName, ScoreBox, TierChip } from "./parts";
+import { CaptainBadge, EventMinute, EventText, eventMeta, JerseyNo, Nick, PlayerAvatar, kickoffDay, kickoffTime, MatchClock, PlayerName, ScoreBox, TierChip } from "./parts";
 
 interface Props {
   match: Match;
   players: Player[];
-  stats: Pick<TournamentStats, "teamById" | "eventsByMatch">;
+  stats: Pick<TournamentStats, "teamById" | "eventsByMatch"> & Partial<Pick<TournamentStats, "kicksByMatch">>;
   now: number;
   /** "hero" = big public card, "detail" = inside a modal */
   variant?: "hero" | "detail";
@@ -58,6 +59,28 @@ export function MatchCentre({ match, players, stats, now, variant = "hero" }: Pr
           </div>
           <SideHeader team={away} name={sideName(match, "away", stats.teamById)} events={events} match={match} side="away" hero={hero} />
         </div>
+
+        {(() => {
+          const kicks = stats.kicksByMatch?.get(match.id) ?? [];
+          if (!home || !away || (kicks.length === 0 && match.period !== 5)) return null;
+          const st = shootoutState(match, kicks);
+          const slots = Math.max(SHOOTOUT_ROUNDS, st.homeTaken, st.awayTaken);
+          return (
+            <div className="mx-auto mt-5 max-w-xl space-y-1.5 rounded-xl border border-gold-accent/40 bg-abyss/40 p-3">
+              <div className="text-center text-[11px] font-semibold uppercase tracking-[0.2em] text-amber-200">
+                Penalty shoot-out{st.winner ? " · decided" : st.suddenDeath ? " · sudden death" : ""}
+              </div>
+              {[home, away].map((t) => (
+                <div key={t.id} className="flex items-center gap-2">
+                  <TeamBadge team={t} size={20} />
+                  <span className="w-12 text-xs font-bold text-white">{t.short_code}</span>
+                  <KickDots kicks={kicks} teamId={t.id} slots={slots} />
+                  <span className="num display ml-auto text-xl font-extrabold text-white">{t.id === home.id ? st.home : st.away}</span>
+                </div>
+              ))}
+            </div>
+          );
+        })()}
 
         <div className="mt-5 flex justify-center gap-1 rounded-lg border border-steel-600/40 bg-abyss/40 p-1 text-sm sm:mx-auto sm:max-w-xs">
           {(["timeline", "lineups"] as const).map((t) => (
@@ -240,6 +263,7 @@ export function LineupColumn({
 
   const row = (p: Player, dim?: boolean) => (
     <li key={p.id} className={cn("flex items-center gap-2 rounded-md px-2 py-1.5 text-sm", dim ? "text-steel-400" : "bg-navy-950/50 text-white")}>
+      <PlayerAvatar p={p} size={24} className={dim ? "opacity-70" : ""} />
       <JerseyNo n={p.jersey_no} className={dim ? "opacity-70" : ""} />
       <span className="flex min-w-0 flex-1 items-center gap-1.5">
         <span className="truncate">{p.name}</span>

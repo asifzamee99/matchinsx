@@ -39,6 +39,16 @@ export interface Match {
   /** true = admin override; automatic sync leaves this side alone. */
   home_manual?: boolean;
   away_manual?: boolean;
+  /** Snapshot of the starting line-ups at kick-off (minutes played). */
+  home_start?: string[];
+  away_start?: string[];
+  /** Goalkeeper now, and at kick-off (clean sheets, saves, shoot-out). */
+  home_keeper?: string | null;
+  away_keeper?: string | null;
+  home_start_keeper?: string | null;
+  away_start_keeper?: string | null;
+  /** Team taking the first kick of a penalty shoot-out. */
+  shootout_first?: string | null;
   notes: string;
   created_at: string;
   updated_at: string;
@@ -48,6 +58,8 @@ export type MatchEventType =
   | "GOAL"
   | "PENALTY_GOAL"
   | "OWN_GOAL"
+  | "PENALTY_MISSED"
+  | "PENALTY_SAVED"
   | "YELLOW"
   | "RED"
   | "SUB"
@@ -70,7 +82,26 @@ export interface MatchEvent {
   player_name: string | null;
   related_player_id: string | null;
   related_player_name: string | null;
+  /** Penalties: the defending player who gave it away. */
+  conceded_by_id?: string | null;
+  conceded_by_name?: string | null;
   note: string;
+  created_at: string;
+}
+
+/** In-match penalties. Taker = player_id; keeper (saves) = related_player_id; conceded_by_id = defender. */
+export const PENALTY_TYPES: MatchEventType[] = ["PENALTY_GOAL", "PENALTY_MISSED", "PENALTY_SAVED"];
+
+export interface ShootoutKick {
+  id: number;
+  match_id: string;
+  seq: number;
+  team_id: string | null;
+  taker_id: string | null;
+  taker_name: string | null;
+  keeper_id: string | null;
+  keeper_name: string | null;
+  result: "SCORED" | "SAVED" | "MISSED";
   created_at: string;
 }
 
@@ -601,4 +632,75 @@ export function clinchStatus(teams: Team[], matches: Match[]): Map<string, Clinc
     walk(0);
   }
   return new Map(ids.map((x, i) => [x, { best: best[i], worst: worst[i], remaining: remainingBy[i] }]));
+}
+
+// ───────────────────────────── Penalty shoot-out ─────────────────────────────
+
+export const SHOOTOUT_ROUNDS = 5;
+
+export interface ShootoutState {
+  home: number;
+  away: number;
+  homeTaken: number;
+  awayTaken: number;
+  /** Team due to kick next (null when finished or not set up). */
+  next: string | null;
+  /** Winning team once mathematically decided. */
+  winner: string | null;
+  suddenDeath: boolean;
+  round: number;
+}
+
+/** Best-of-5 then sudden death, alternating, first kicker from matches.shootout_first. */
+export function shootoutState(m: Pick<Match, "home_team_id" | "away_team_id" | "shootout_first">, kicks: ShootoutKick[]): ShootoutState {
+  const H = m.home_team_id;
+  const A = m.away_team_id;
+  const ks = [...kicks].sort((a, b) => a.seq - b.seq);
+  let home = 0;
+  let away = 0;
+  let homeTaken = 0;
+  let awayTaken = 0;
+  for (const k of ks) {
+    if (k.team_id === H) {
+      homeTaken++;
+      if (k.result === "SCORED") home++;
+    } else if (k.team_id === A) {
+      awayTaken++;
+      if (k.result === "SCORED") away++;
+    }
+  }
+  const R = SHOOTOUT_ROUNDS;
+  let winner: string | null = null;
+  if (homeTaken <= R && awayTaken <= R) {
+    if (home > away + (R - awayTaken)) winner = H;
+    else if (away > home + (R - homeTaken)) winner = A;
+  }
+  if (!winner && homeTaken === awayTaken && homeTaken >= R && home !== away) winner = home > away ? H : A;
+  const first = m.shootout_first ?? null;
+  const second = first === H ? A : first === A ? H : null;
+  let next: string | null = null;
+  if (!winner && first) next = ks.length % 2 === 0 ? first : second;
+  return {
+    home,
+    away,
+    homeTaken,
+    awayTaken,
+    next,
+    winner,
+    suddenDeath: Math.min(homeTaken, awayTaken) >= R,
+    round: Math.floor(ks.length / 2) + 1,
+  };
+}
+
+/**
+ * Who may take the next kick for a team: players on the pitch at the end of the match
+ * (the current line-up already reflects substitutions and red cards). A player kicks again
+ * only after every eligible team-mate has kicked.
+ */
+export function eligibleTakers(lineup: string[], kicks: ShootoutKick[], teamId: string | null): { eligible: string[]; done: Set<string> } {
+  const mine = kicks.filter((k) => k.team_id === teamId && k.taker_id).sort((a, b) => a.seq - b.seq);
+  const n = lineup.length || 1;
+  const cycleStart = Math.floor(mine.length / n) * n;
+  const done = new Set(mine.slice(cycleStart).map((k) => k.taker_id as string));
+  return { eligible: lineup.filter((id) => !done.has(id)), done };
 }

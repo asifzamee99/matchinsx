@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDownLeft, ArrowUpRight, Flag, Goal, MessageSquare, Repeat, Square, Timer, Whistle } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, CircleSlash, Hand, Flag, Goal, MessageSquare, Repeat, Square, Timer, Whistle } from "lucide-react";
 import { createContext, useContext } from "react";
 import { TeamBadge } from "@/components/ui/TeamBadge";
 import { cn } from "@/lib/format";
@@ -49,6 +49,36 @@ export function JerseyNo({ n, className }: { n: number | null | undefined; class
       title={n == null ? "No jersey number yet" : `Jersey #${n}`}
     >
       {n ?? "–"}
+    </span>
+  );
+}
+
+/** Player photo (copied from the auction site), or initials when there isn't one. */
+export function PlayerAvatar({ p, size = 32, className }: { p: Pick<Player, "name" | "photo_url"> | undefined; size?: number; className?: string }) {
+  const initials = (p?.name ?? "?")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase())
+    .join("");
+  return p?.photo_url ? (
+    // eslint-disable-next-line @next/next/no-img-element -- small static photos from /public/players
+    <img
+      src={p.photo_url}
+      alt=""
+      width={size}
+      height={size}
+      loading="lazy"
+      className={cn("shrink-0 rounded-full border border-steel-500/50 bg-navy-950 object-cover", className)}
+      style={{ width: size, height: size }}
+    />
+  ) : (
+    <span
+      className={cn("inline-flex shrink-0 items-center justify-center rounded-full border border-steel-500/50 bg-navy-800 font-bold text-steel-300", className)}
+      style={{ width: size, height: size, fontSize: Math.max(9, size * 0.36) }}
+      aria-hidden
+    >
+      {initials}
     </span>
   );
 }
@@ -235,6 +265,8 @@ const EVENT_META: Record<string, { label: string; icon: React.ReactNode; tone: s
   GOAL: { label: "Goal", icon: <Goal size={14} />, tone: "text-green-300" },
   PENALTY_GOAL: { label: "Penalty goal", icon: <Goal size={14} />, tone: "text-green-300" },
   OWN_GOAL: { label: "Own goal", icon: <Goal size={14} />, tone: "text-rose-300" },
+  PENALTY_MISSED: { label: "Penalty missed", icon: <CircleSlash size={14} />, tone: "text-rose-300" },
+  PENALTY_SAVED: { label: "Penalty saved", icon: <Hand size={14} />, tone: "text-amber-200" },
   YELLOW: { label: "Yellow card", icon: <Square size={13} fill="#facc15" stroke="#facc15" />, tone: "text-yellow-300" },
   RED: { label: "Red card", icon: <Square size={13} fill="#ef4444" stroke="#ef4444" />, tone: "text-rose-300" },
   SUB: { label: "Substitution", icon: <Repeat size={14} />, tone: "text-cyan-200" },
@@ -271,6 +303,12 @@ export function EventText({ e }: { e: MatchEvent }) {
       <span className="min-w-0">
         <span className="font-semibold text-white">{e.player_id ? <PlayerName id={e.player_id} name={e.player_name} withNo /> : "Goal"}</span>
         {e.type === "PENALTY_GOAL" && <span className="text-steel-400"> (pen)</span>}
+        {e.type === "PENALTY_GOAL" && e.conceded_by_id && (
+          <span className="text-steel-400">
+            {" "}
+            · conceded by <PlayerName id={e.conceded_by_id} name={e.conceded_by_name ?? null} withNo />
+          </span>
+        )}
         {e.type === "OWN_GOAL" && <span className="text-rose-300"> (o.g.)</span>}
         {e.related_player_id && (
           <span className="text-steel-400">
@@ -279,6 +317,23 @@ export function EventText({ e }: { e: MatchEvent }) {
           </span>
         )}
         {e.note && <span className="text-steel-400"> · {e.note}</span>}
+      </span>
+    );
+  }
+  if (e.type === "PENALTY_MISSED" || e.type === "PENALTY_SAVED") {
+    return (
+      <span className="min-w-0">
+        <span className="font-semibold text-white">
+          <PlayerName id={e.player_id} name={e.player_name} withNo />
+        </span>
+        <span className="text-steel-300">{e.type === "PENALTY_SAVED" ? " · saved by " : " · missed"}</span>
+        {e.type === "PENALTY_SAVED" && <PlayerName id={e.related_player_id} name={e.related_player_name} withNo />}
+        {e.conceded_by_id && (
+          <span className="text-steel-400">
+            {" "}
+            · conceded by <PlayerName id={e.conceded_by_id} name={e.conceded_by_name ?? null} withNo />
+          </span>
+        )}
       </span>
     );
   }

@@ -3,7 +3,12 @@ import { getAdminSupabase } from "@/lib/supabase-admin";
 import type { Team } from "@/lib/types";
 import {
   elapsedSec,
+  eligibleTakers,
+  isGoalkeeper,
   lineupIssues,
+  PENALTY_TYPES,
+  shootoutState,
+  type ShootoutKick,
   parseSource,
   resolveSlots,
   GOAL_TYPES,
@@ -59,6 +64,25 @@ async function patchMatch(matchId: string, patch: Partial<Match>) {
   check(await db().from("matches").update(patch).eq("id", matchId));
 }
 
+/** For columns added by update-5 SQL: never blocks the action if that SQL hasn't been run yet. */
+async function patchMatchSoft(matchId: string, patch: Partial<Match>) {
+  await db().from("matches").update(patch).eq("id", matchId);
+}
+
+async function kicksOf(matchId: string): Promise<ShootoutKick[]> {
+  const { data, error } = await db().from("shootout_kicks").select("*").eq("match_id", matchId).order("seq");
+  return error ? [] : ((data ?? []) as ShootoutKick[]);
+}
+
+/** Keeper for a line-up: the chosen one if still on the pitch, else the first player whose position includes GK. */
+async function pickKeeper(lineup: string[], preferred: string | null | undefined): Promise<string | null> {
+  if (preferred && lineup.includes(preferred)) return preferred;
+  if (!lineup.length) return null;
+  const rows = check(await db().from("players").select("id,position").in("id", lineup)) as { id: string; position: string }[];
+  const pos = new Map(rows.map((r) => [r.id, r.position]));
+  return lineup.find((x) => isGoalkeeper({ position: pos.get(x) ?? "" })) ?? null;
+}
+
 /** The half (1, 2) or extra-time half (3, 4) a typed-in minute falls in. */
 function periodForMinute(m: Pick<Match, "half_minutes" | "et_minutes">, minute: number): number {
   const sec = (minute - 1) * 60;
@@ -83,6 +107,8 @@ async function addEvent(
     player_name?: string | null;
     related_player_id?: string | null;
     related_player_name?: string | null;
+    conceded_by_id?: string | null;
+    conceded_by_name?: string | null;
     note?: string;
     minute?: number | null;
   } = {},
@@ -260,6 +286,19 @@ async function clock(b: Body) {
         added_minutes: 0,
       });
       await addEvent({ ...m, status: "live", period: 1, clock_base_sec: 0, clock_running: false }, "KICKOFF", { note: "Kick-off" });
+      {
+        // Starting line-ups and keepers, for minutes played and clean sheets
+        const hk = await pickKeeper(m.home_lineup, m.home_keeper);
+        const ak = await pickKeeper(m.away_lineup, m.away_keeper);
+        await patchMatchSoft(m.id, {
+          home_start: m.home_lineup,
+          away_start: m.away_lineup,
+          home_keeper: hk,
+          away_keeper: ak,
+          home_start_keeper: hk,
+          away_start_keeper: ak,
+        });
+      }
       return;
     }
     case "pause":
@@ -287,6 +326,10 @@ async function clock(b: Body) {
     }
     case "penalties":
       if (m.status !== "break") throw new HttpError(400, "End the period first.");
+      if (m.stage !== "Semi-final" && m.stage !== "Final") throw new HttpError(400, "Penalty shoot-outs are only for the Semi-final and the Final.");
+      if (m.home_score !== m.away_score) throw new HttpError(400, "A shoot-out is only needed when the score is level.");
+      await db().from("shootout_kicks").delete().eq("match_id", m.id);
+      await patchMatchSoft(m.id, { shootout_first: null });
       await patchMatch(m.id, { status: "live", period: 5, clock_running: false, clock_started_at: null, home_pens: m.home_pens ?? 0, away_pens: m.away_pens ?? 0 });
       await addEvent({ ...m, period: 5, clock_running: false, clock_base_sec: el }, "PENALTIES", { note: "Penalty shoot-out" });
       return;
@@ -319,6 +362,16 @@ async function clock(b: Body) {
       return;
     case "reset":
       check(await db().from("match_events").delete().eq("match_id", m.id));
+      await db().from("shootout_kicks").delete().eq("match_id", m.id);
+      await patchMatchSoft(m.id, {
+        home_start: [],
+        away_start: [],
+        home_keeper: null,
+        away_keeper: null,
+        home_start_keeper: null,
+        away_start_keeper: null,
+        shootout_first: null,
+      });
       await patchMatch(m.id, {
         status: "scheduled",
         period: 0,
@@ -380,6 +433,7 @@ async function recordEvent(b: Body) {
   if (type === "RED" && playerId) {
     const key = side === "home" ? "home_lineup" : "away_lineup";
     await patchMatch(m.id, { [key]: (m[key] ?? []).filter((x) => x !== playerId) });
+    if (m[`${side}_keeper`] === playerId) await patchMatchSoft(m.id, { [`${side}_keeper`]: null });
   }
   if (GOAL_TYPES.includes(type)) await recalcScore(m.id);
 }
@@ -427,6 +481,8 @@ async function substitute(b: Body) {
     if (used.length >= m.max_subs) throw new HttpError(400, `Substitution limit reached (${m.max_subs}).`);
   }
   await patchMatch(m.id, { [key]: lineup.map((x) => (x === outId ? inId : x)) });
+  // The player coming on takes the gloves if the keeper went off
+  if (m[`${side}_keeper`] === outId) await patchMatchSoft(m.id, { [`${side}_keeper`]: inId });
   await addEvent(m, "SUB", {
     team_id: teamId,
     player_id: inId,
@@ -448,6 +504,9 @@ async function setLineup(b: Body) {
   const sq = await squad(teamId);
   if (ids.some((x) => !sq.has(x))) throw new HttpError(400, "Every player must belong to this squad.");
   await patchMatch(m.id, { [side === "home" ? "home_lineup" : "away_lineup"]: ids });
+  const wanted = optId(b.keeperId);
+  if (wanted && !ids.includes(wanted)) throw new HttpError(400, "The goalkeeper must be in the line-up.");
+  await patchMatchSoft(m.id, { [`${side}_keeper`]: await pickKeeper(ids, wanted ?? m[`${side}_keeper`]) });
 }
 
 async function setPens(b: Body) {
@@ -456,6 +515,140 @@ async function setPens(b: Body) {
   const ap = int(b.awayPens, null);
   if ((hp != null && hp < 0) || (ap != null && ap < 0)) throw new HttpError(400, "Invalid penalty score.");
   await patchMatch(m.id, { home_pens: hp, away_pens: ap });
+}
+
+
+// ───────────────────────────── in-match penalties ─────────────────────────────
+
+/** Penalty awarded to teamId: conceded by a defender, then scored / missed / saved. */
+async function recordPenalty(b: Body) {
+  const m = await getMatch(id(b.matchId, "match"));
+  if (m.status !== "live" || m.period < 1 || m.period > 4) throw new HttpError(400, "Penalties can only be logged while the match is live.");
+  const teamId = id(b.teamId, "team");
+  const side = sideOf(m, teamId);
+  const opp = side === "home" ? m.away_team_id : m.home_team_id;
+  const attackers = await squad(teamId);
+  const defenders = await squad(opp);
+  const outcome = str(b.outcome, 10).toUpperCase();
+  if (!["SCORED", "MISSED", "SAVED"].includes(outcome)) throw new HttpError(400, "Pick Scored, Missed or Saved.");
+  const takerId = id(b.takerId, "penalty taker");
+  if (!attackers.has(takerId)) throw new HttpError(400, "The taker must be in the attacking team's squad.");
+  const concededBy = optId(b.concededById);
+  if (concededBy && !defenders.has(concededBy)) throw new HttpError(400, "The player who conceded must be on the defending team.");
+  let keeperId: string | null = null;
+  if (outcome === "SAVED") {
+    keeperId = id(b.keeperId, "goalkeeper");
+    if (!defenders.has(keeperId)) throw new HttpError(400, "The goalkeeper must be on the defending team.");
+  }
+  const type: MatchEventType = outcome === "SCORED" ? "PENALTY_GOAL" : outcome === "SAVED" ? "PENALTY_SAVED" : "PENALTY_MISSED";
+  const fields = {
+    team_id: teamId,
+    player_id: takerId,
+    player_name: attackers.get(takerId) ?? null,
+    related_player_id: keeperId,
+    related_player_name: keeperId ? defenders.get(keeperId) ?? null : null,
+    minute: int(b.minute, null),
+  };
+  const extra = { conceded_by_id: concededBy, conceded_by_name: concededBy ? defenders.get(concededBy) ?? null : null };
+  try {
+    await addEvent(m, type, { ...fields, ...extra });
+  } catch (err) {
+    // Before update-5 SQL: only a scored penalty can be stored, without "conceded by"
+    if (type !== "PENALTY_GOAL") throw new HttpError(400, "Run update-5 SQL in Supabase to log missed or saved penalties.");
+    await addEvent(m, type, fields);
+    void err;
+  }
+  if (type === "PENALTY_GOAL") await recalcScore(m.id);
+}
+
+// ───────────────────────────── penalty shoot-out ─────────────────────────────
+
+async function shootoutMatch(b: Body) {
+  const m = await getMatch(id(b.matchId, "match"));
+  if (m.status !== "live" || m.period !== 5) throw new HttpError(400, "Start the penalty shoot-out first (after a level Semi-final or Final).");
+  return m;
+}
+
+async function writePens(m: Match, kicks: ShootoutKick[]) {
+  const st = shootoutState(m, kicks);
+  await patchMatch(m.id, { home_pens: st.home, away_pens: st.away });
+  return st;
+}
+
+async function shootoutSetup(b: Body) {
+  const m = await shootoutMatch(b);
+  const kicks = await kicksOf(m.id);
+  const first = optId(b.firstTeamId);
+  if (first) {
+    if (kicks.length) throw new HttpError(400, "Kicks have already been taken. Undo them to change who goes first.");
+    sideOf(m, first);
+  }
+  const patch: Partial<Match> = {};
+  if (first) patch.shootout_first = first;
+  for (const side of ["home", "away"] as const) {
+    const k = optId(b[`${side}KeeperId`]);
+    if (!k) continue;
+    if (!m[`${side}_lineup`].includes(k)) throw new HttpError(400, "A shoot-out goalkeeper must be on the pitch at the end of the match.");
+    patch[`${side}_keeper`] = k;
+  }
+  const { error } = await db().from("matches").update(patch).eq("id", m.id);
+  if (error) throw new HttpError(400, "Run update-5 SQL in Supabase to use the shoot-out console.");
+}
+
+async function shootoutKick(b: Body) {
+  const m = await shootoutMatch(b);
+  const kicks = await kicksOf(m.id);
+  const st = shootoutState(m, kicks);
+  if (!m.shootout_first) throw new HttpError(400, "Choose which team kicks first.");
+  if (st.winner) throw new HttpError(400, "The shoot-out is already decided. Confirm the result.");
+  const teamId = st.next!;
+  const side = sideOf(m, teamId);
+  const lineup = m[`${side}_lineup`];
+  const takerId = id(b.takerId, "penalty taker");
+  const { eligible } = eligibleTakers(lineup, kicks, teamId);
+  if (!lineup.includes(takerId)) throw new HttpError(400, "Only players on the pitch at the end of the match can take a kick.");
+  if (!eligible.includes(takerId)) throw new HttpError(400, "Every eligible team-mate must kick before anyone kicks a second time.");
+  const result = str(b.result, 10).toUpperCase();
+  if (!["SCORED", "SAVED", "MISSED"].includes(result)) throw new HttpError(400, "Pick Scored, Saved or Missed.");
+  const oppSide = side === "home" ? "away" : "home";
+  const keeperId = optId(b.keeperId) ?? m[`${oppSide}_keeper`] ?? null;
+  if (keeperId && !m[`${oppSide}_lineup`].includes(keeperId)) throw new HttpError(400, "The goalkeeper must be on the pitch.");
+  const names = check(
+    await db().from("players").select("id,name").in("id", [takerId, ...(keeperId ? [keeperId] : [])]),
+  ) as { id: string; name: string }[];
+  const nm = new Map(names.map((r) => [r.id, r.name]));
+  const row = {
+    match_id: m.id,
+    seq: (kicks[kicks.length - 1]?.seq ?? 0) + 1,
+    team_id: teamId,
+    taker_id: takerId,
+    taker_name: nm.get(takerId) ?? null,
+    keeper_id: keeperId,
+    keeper_name: keeperId ? nm.get(keeperId) ?? null : null,
+    result,
+  };
+  check(await db().from("shootout_kicks").insert(row));
+  const after = await writePens(m, [...kicks, row as unknown as ShootoutKick]);
+  return { decided: Boolean(after.winner) };
+}
+
+async function shootoutUndo(b: Body) {
+  const m = await shootoutMatch(b);
+  const kicks = await kicksOf(m.id);
+  const last = kicks[kicks.length - 1];
+  if (!last) throw new HttpError(400, "No kicks to undo.");
+  check(await db().from("shootout_kicks").delete().eq("id", last.id));
+  await writePens(m, kicks.slice(0, -1));
+}
+
+async function shootoutFinish(b: Body) {
+  const m = await shootoutMatch(b);
+  const kicks = await kicksOf(m.id);
+  const st = await writePens(m, kicks);
+  if (!st.winner) throw new HttpError(400, "The shoot-out isn't decided yet.");
+  const el = elapsedSec(m);
+  await patchMatch(m.id, { status: "finished", clock_running: false, clock_started_at: null, added_minutes: 0 });
+  await addEvent({ ...m, clock_running: false, clock_base_sec: el }, "FULL_TIME", { note: `Full-time · ${st.home}–${st.away} on penalties` });
 }
 
 // ───────────────────────────── undo history ─────────────────────────────
@@ -482,6 +675,8 @@ const EVENT_LABELS: Record<string, string> = {
   GOAL: "Goal",
   PENALTY_GOAL: "Penalty goal",
   OWN_GOAL: "Own goal",
+  PENALTY_MISSED: "Penalty missed",
+  PENALTY_SAVED: "Penalty saved",
   YELLOW: "Yellow card",
   RED: "Red card",
   NOTE: "Live update",
@@ -491,9 +686,10 @@ const EVENT_LABELS: Record<string, string> = {
 async function snapshot(matchId: string, label: string) {
   const m = await getMatch(matchId);
   const events = check(await db().from("match_events").select("*").eq("match_id", matchId).order("id")) as unknown[];
-  const saved = check(await db().from("match_undo").insert({ match_id: matchId, label, match_row: m, events }).select("id").single()) as {
-    id: number;
-  };
+  const kicks = await kicksOf(matchId);
+  let ins = await db().from("match_undo").insert({ match_id: matchId, label, match_row: m, events, kicks }).select("id").single();
+  if (ins.error) ins = await db().from("match_undo").insert({ match_id: matchId, label, match_row: m, events }).select("id").single();
+  const saved = check(ins) as { id: number };
   const old = check(
     await db().from("match_undo").select("id").eq("match_id", matchId).order("id", { ascending: false }).range(UNDO_KEEP, UNDO_KEEP + 200),
   ) as { id: number }[];
@@ -505,12 +701,16 @@ async function undo(b: Body) {
   const matchId = id(b.matchId, "match");
   const snap = check(
     await db().from("match_undo").select("*").eq("match_id", matchId).order("id", { ascending: false }).limit(1).maybeSingle(),
-  ) as { id: number; label: string; match_row: Record<string, unknown>; events: Record<string, unknown>[] } | null;
+  ) as { id: number; label: string; match_row: Record<string, unknown>; events: Record<string, unknown>[]; kicks?: Record<string, unknown>[] } | null;
   if (!snap) throw new HttpError(400, "Nothing to undo for this match.");
   const row = Object.fromEntries(Object.entries(snap.match_row).filter(([k]) => !RESTORE_SKIP.has(k)));
   check(await db().from("matches").update(row).eq("id", matchId));
   check(await db().from("match_events").delete().eq("match_id", matchId));
   if (snap.events.length) check(await db().from("match_events").insert(snap.events));
+  if (Array.isArray(snap.kicks)) {
+    await db().from("shootout_kicks").delete().eq("match_id", matchId);
+    if (snap.kicks.length) check(await db().from("shootout_kicks").insert(snap.kicks));
+  }
   check(await db().from("match_undo").delete().eq("id", snap.id));
   return { undone: snap.label };
 }
@@ -523,6 +723,11 @@ async function resetTournament(b: Body) {
   if (ids.length) {
     check(await db().from("match_events").delete().in("match_id", ids));
     check(await db().from("match_undo").delete().in("match_id", ids));
+    await db().from("shootout_kicks").delete().in("match_id", ids);
+    await db()
+      .from("matches")
+      .update({ home_start: [], away_start: [], home_keeper: null, away_keeper: null, home_start_keeper: null, away_start_keeper: null, shootout_first: null })
+      .in("id", ids);
     const initial: Partial<Match> = {
       status: "scheduled",
       period: 0,
@@ -705,8 +910,13 @@ async function updateEvent(b: Body) {
     const t = str(b.type, 20) as MatchEventType;
     const goals: MatchEventType[] = ["GOAL", "PENALTY_GOAL", "OWN_GOAL"];
     const cards: MatchEventType[] = ["YELLOW", "RED"];
-    const ok = (goals.includes(ev.type) && goals.includes(t)) || (cards.includes(ev.type) && cards.includes(t)) || t === ev.type;
-    if (!ok) throw new HttpError(400, "A goal can only become another kind of goal, and a card another card.");
+    const pens: MatchEventType[] = PENALTY_TYPES;
+    const ok =
+      (goals.includes(ev.type) && goals.includes(t)) ||
+      (cards.includes(ev.type) && cards.includes(t)) ||
+      (pens.includes(ev.type) && pens.includes(t)) ||
+      t === ev.type;
+    if (!ok) throw new HttpError(400, "A goal can only become another kind of goal, a penalty another penalty outcome, and a card another card.");
     type = t;
     patch.type = t;
   }
@@ -726,21 +936,30 @@ async function updateEvent(b: Body) {
       const pid = optId(b.playerId);
       const fromSquad = await squad(type === "OWN_GOAL" ? opponent : teamId);
       if (pid && !fromSquad.has(pid)) throw new HttpError(400, "That player is not in the right squad.");
-      if (!pid && type !== "GOAL" && type !== "PENALTY_GOAL") throw new HttpError(400, "Pick the player.");
+      if (!pid && type !== "GOAL") throw new HttpError(400, "Pick the player.");
       patch.player_id = pid;
       patch.player_name = pid ? fromSquad.get(pid) ?? null : null;
     }
     if (has(b, "relatedId")) {
       const rid = optId(b.relatedId);
-      const own = await squad(teamId);
-      if (rid && !own.has(rid)) throw new HttpError(400, "That player is not in this team's squad.");
+      // Saved penalty: related = the opposing goalkeeper; otherwise = an assist from this team
+      const from = await squad(type === "PENALTY_SAVED" ? opponent : teamId);
+      if (rid && !from.has(rid)) throw new HttpError(400, type === "PENALTY_SAVED" ? "The goalkeeper must be on the defending team." : "That player is not in this team's squad.");
+      if (!rid && type === "PENALTY_SAVED") throw new HttpError(400, "Pick the goalkeeper who saved it.");
       patch.related_player_id = rid;
-      patch.related_player_name = rid ? own.get(rid) ?? null : null;
+      patch.related_player_name = rid ? from.get(rid) ?? null : null;
+    }
+    if (has(b, "concededById")) {
+      const cid = optId(b.concededById);
+      const def = await squad(opponent);
+      if (cid && !def.has(cid)) throw new HttpError(400, "The player who conceded must be on the defending team.");
+      patch.conceded_by_id = cid;
+      patch.conceded_by_name = cid ? def.get(cid) ?? null : null;
     }
   }
   if (!Object.keys(patch).length) return;
   check(await db().from("match_events").update(patch).eq("id", eventId));
-  if ((GOAL_TYPES as string[]).includes(ev.type)) await recalcScore(m.id);
+  if ((GOAL_TYPES as string[]).includes(ev.type) || (GOAL_TYPES as string[]).includes(type)) await recalcScore(m.id);
 }
 
 async function setCaptain(b: Body) {
@@ -837,7 +1056,7 @@ async function syncKnockouts(): Promise<string[]> {
 }
 
 /** Actions that can change standings or results, after which knockout slots are re-synced. */
-const SYNC_AFTER = new Set(["clock", "event", "event_update", "delete_event", "undo", "pens", "tiebreak", "save_match", "reset_tournament", "team_update"]);
+const SYNC_AFTER = new Set(["penalty", "shootout_finish", "clock", "event", "event_update", "delete_event", "undo", "pens", "tiebreak", "save_match", "reset_tournament", "team_update"]);
 
 /** Which match an action touches, and how it reads in the undo button. */
 async function undoTarget(b: Body): Promise<{ matchId: string; label: string } | null> {
@@ -848,6 +1067,16 @@ async function undoTarget(b: Body): Promise<{ matchId: string; label: string } |
       return { matchId: id(b.matchId, "match"), label: EVENT_LABELS[str(b.type, 20)] ?? "Event" };
     case "sub":
       return { matchId: id(b.matchId, "match"), label: "Substitution" };
+    case "penalty":
+      return { matchId: id(b.matchId, "match"), label: `Penalty ${str(b.outcome, 10).toLowerCase()}` };
+    case "shootout_setup":
+      return { matchId: id(b.matchId, "match"), label: "Shoot-out setup" };
+    case "shootout_kick":
+      return { matchId: id(b.matchId, "match"), label: "Shoot-out kick" };
+    case "shootout_undo":
+      return { matchId: id(b.matchId, "match"), label: "Remove shoot-out kick" };
+    case "shootout_finish":
+      return { matchId: id(b.matchId, "match"), label: "Shoot-out result" };
     case "lineup":
       return { matchId: id(b.matchId, "match"), label: "Line-up change" };
     case "pens":
@@ -920,6 +1149,16 @@ async function run(b: Body) {
       return setPens(b);
     case "undo":
       return undo(b);
+    case "penalty":
+      return recordPenalty(b);
+    case "shootout_setup":
+      return shootoutSetup(b);
+    case "shootout_kick":
+      return shootoutKick(b);
+    case "shootout_undo":
+      return shootoutUndo(b);
+    case "shootout_finish":
+      return shootoutFinish(b);
     case "sync_fixtures":
       return { synced: await syncKnockouts() };
     case "reset_tournament":
