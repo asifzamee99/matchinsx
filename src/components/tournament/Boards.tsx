@@ -31,7 +31,7 @@ export function FixtureList({
 }: {
   matches: Match[];
   teams: Team[];
-  stats: Pick<TournamentStats, "teamById">;
+  stats: Pick<TournamentStats, "teamById" | "playerById">;
   now: number;
   onOpen: (m: Match) => void;
 }) {
@@ -109,6 +109,11 @@ export function FixtureList({
                   <div className="flex flex-col items-center gap-1">
                     <ScoreBox match={m} size="sm" />
                     {isActive(m) ? <MatchClockMini match={m} now={now} /> : m.status !== "scheduled" && <StatusPill match={m} className="text-[9px]" />}
+                    {m.motm_id && stats.playerById.get(m.motm_id) && (
+                      <span className="max-w-[7rem] truncate text-[10px] text-amber-200" title="Man of the match">
+                        ⭐ {stats.playerById.get(m.motm_id)!.nickname || stats.playerById.get(m.motm_id)!.name}
+                      </span>
+                    )}
                   </div>
                   <TeamLine team={m.away_team_id ? stats.teamById.get(m.away_team_id) : undefined} fallback={m.away_label} size={24} nameClass="text-sm" />
                   <div className="hidden flex-col items-end text-[11px] text-steel-400 sm:flex">

@@ -82,6 +82,8 @@ export function MatchCentre({ match, players, stats, now, variant = "hero" }: Pr
           );
         })()}
 
+        {match.motm_id && <MotmBanner id={match.motm_id} hero={hero} teamById={stats.teamById} />}
+
         <div className="mt-5 flex justify-center gap-1 rounded-lg border border-steel-600/40 bg-abyss/40 p-1 text-sm sm:mx-auto sm:max-w-xs">
           {(["timeline", "lineups"] as const).map((t) => (
             <button
@@ -304,4 +306,24 @@ export function LineupColumn({
 function EventPhoto({ id }: { id: string }) {
   const { playerById } = useRoster();
   return <PlayerAvatar p={playerById.get(id)} size={28} />;
+}
+
+function MotmBanner({ id, hero, teamById }: { id: string; hero: boolean; teamById: Map<string, Team> }) {
+  const { playerById } = useRoster();
+  const p = playerById.get(id);
+  if (!p) return null;
+  const team = p.team_id ? teamById.get(p.team_id) : undefined;
+  return (
+    <div className="mx-auto mt-5 flex max-w-md items-center gap-3 rounded-xl border border-gold-accent/50 bg-gold-accent/10 px-3 py-2.5">
+      <PlayerAvatar p={p} size={hero ? 52 : 40} />
+      <div className="min-w-0 flex-1">
+        <div className="text-[10px] font-semibold uppercase tracking-[0.22em] text-amber-200">⭐ Man of the match</div>
+        <div className="truncate font-bold text-white">
+          <PlayerName id={p.id} name={p.name} withNo />
+        </div>
+        {team && <div className="truncate text-xs text-steel-300">{team.name}</div>}
+      </div>
+      {team && <TeamBadge team={team} size={28} />}
+    </div>
+  );
 }

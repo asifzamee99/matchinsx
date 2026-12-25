@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
-import { CalendarDays, Eye, ListOrdered, LogOut, Plus, RefreshCw, RotateCcw, Shirt, Wand2 } from "lucide-react";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { CalendarDays, Download, Eye, ListOrdered, LogOut, Plus, RefreshCw, RotateCcw, Shirt, Wand2 } from "lucide-react";
+import { exportJson, exportWorkbook } from "@/lib/exportLog";
 import { adminFetch } from "@/lib/admin-client";
 import { cn } from "@/lib/format";
-import { useNow, useTournamentData, useTournamentStats } from "@/hooks/useTournamentData";
+import { useNow, useTournamentData, useTournamentStats, type Overlay } from "@/hooks/useTournamentData";
 import { isActive, sideName } from "@/lib/tournament";
 import { DataError } from "@/components/ui/DataError";
 import { MatchCentreHeader } from "../TournamentDashboard";
@@ -15,6 +16,8 @@ import { FixtureTools, MatchForm } from "./Forms";
 import { ResetTournament, SquadManager, TiebreakManager } from "./Manage";
 
 export type Runner = (body: Record<string, unknown>, okMsg?: string) => Promise<boolean>;
+/** Instant action: the screen updates at once (overlay), the save runs in the background, in order. */
+export type FastRunner = (body: Record<string, unknown>, opts?: { okMsg?: string; overlay?: Omit<Overlay, "id"> }) => void;
 
 export function ControlPanel({ onLogout }: { onLogout: () => void }) {
   const data = useTournamentData({ withUndo: true });
@@ -25,13 +28,48 @@ export function ControlPanel({ onLogout }: { onLogout: () => void }) {
   const [mode, setMode] = useState<"match" | "generator" | "new" | "squads" | "table" | "reset">("match");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [pending, setPending] = useState(0);
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const toastTimer = useRef<number | null>(null);
+  const showToast = useCallback((t: { kind: "ok" | "err"; text: string }, ms = 3500) => {
+    setToast(t);
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), ms);
+  }, []);
+  const { refresh, optimistic } = data;
+
+  const runFast: FastRunner = useCallback(
+    (body, opts = {}) => {
+      const overlayId = opts.overlay ? optimistic.add(opts.overlay) : null;
+      const pressed = performance.now();
+      setPending((n) => n + 1);
+      if (opts.okMsg) showToast({ kind: "ok", text: opts.okMsg }, 2000);
+      queue.current = queue.current.then(async () => {
+        try {
+          await adminFetch("/api/tournament", { body: { ...body, ago: Math.round(performance.now() - pressed) }, quiet: true });
+        } catch (err) {
+          showToast({ kind: "err", text: `Not saved: ${err instanceof Error ? err.message : "connection problem"}. The screen has been corrected.` }, 7000);
+        } finally {
+          await refresh().catch(() => undefined);
+          if (overlayId != null) optimistic.remove(overlayId);
+          setPending((n) => n - 1);
+        }
+      });
+    },
+    [optimistic, refresh, showToast],
+  );
 
   const selected = matches.find((m) => m.id === selId) ?? stats.active[0] ?? null;
 
   const run: Runner = useCallback(async (body, okMsg) => {
     setBusy(true);
+    const pressed = performance.now();
     try {
-      const res = await adminFetch<{ id?: string; synced?: string[] } | null>("/api/tournament", { body });
+      // let any background saves land first so actions reach the server in the order they were pressed
+      await queue.current;
+      const res = await adminFetch<{ id?: string; synced?: string[] } | null>("/api/tournament", {
+        body: { ...body, ago: Math.round(performance.now() - pressed) },
+      });
       const synced = res && typeof res === "object" && Array.isArray(res.synced) ? res.synced : [];
       if (body.action === "sync_fixtures") {
         setToast({ kind: "ok", text: synced.length ? `Fixtures updated: ${synced.join(" · ")}` : "Fixtures already match the standings. Nothing to change." });
@@ -69,6 +107,12 @@ export function ControlPanel({ onLogout }: { onLogout: () => void }) {
         status={status}
         right={
           <>
+            <span
+              className={cn("chip px-2.5 py-1", pending ? "border-amber-400/60 text-amber-200" : "border-live/50 text-green-200")}
+              title={pending ? "Changes are saving in the background" : "Everything is saved"}
+            >
+              {pending ? `Saving… ${pending}` : "All saved ✓"}
+            </span>
             <Link href="/tournament" className="btn" target="_blank">
               <Eye size={15} />
               <span className="hidden sm:inline">Public view</span>
@@ -103,6 +147,21 @@ export function ControlPanel({ onLogout }: { onLogout: () => void }) {
                 onClick={() => run({ action: "sync_fixtures" })}
               >
                 <RefreshCw size={14} /> Recalculate / sync fixtures
+              </button>
+              <button
+                className="btn btn-primary col-span-2 text-xs"
+                title="Download everything: results, full event log, line-ups & minutes, player stats, table, MOTM (Excel)"
+                onClick={() =>
+                  exportWorkbook(data).then(
+                    () => showToast({ kind: "ok", text: "Log exported (Excel)." }),
+                    () => showToast({ kind: "err", text: "Export failed. Try again." }),
+                  )
+                }
+              >
+                <Download size={14} /> Export log (Excel)
+              </button>
+              <button className="btn col-span-2 text-xs" title="Raw backup of all tournament data (JSON)" onClick={() => exportJson(data)}>
+                <Download size={14} /> Backup (JSON)
               </button>
               <button className={cn("btn col-span-2 text-xs text-rose-200", mode === "reset" && "border-danger")} onClick={() => setMode("reset")}>
                 <RotateCcw size={14} /> Reset tournament
@@ -181,6 +240,7 @@ export function ControlPanel({ onLogout }: { onLogout: () => void }) {
                 now={now}
                 run={run}
                 busy={busy}
+                runFast={runFast}
                 undo={undo.filter((u) => u.match_id === selected.id)}
                 matchNos={matches.map((m) => m.match_no)}
               />

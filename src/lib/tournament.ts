@@ -49,6 +49,8 @@ export interface Match {
   away_start_keeper?: string | null;
   /** Team taking the first kick of a penalty shoot-out. */
   shootout_first?: string | null;
+  /** Man of the match (players.id). */
+  motm_id?: string | null;
   notes: string;
   created_at: string;
   updated_at: string;

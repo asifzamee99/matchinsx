@@ -119,3 +119,19 @@ Run `supabase/update-5-stats-penalties-shootout.sql` once.
 
 - **Player photos**: Control → Squads → Edit on a player → Photo → choose an image, crop it square, Save. Stored in
   this project's Supabase storage (`player-photos` bucket) and shown everywhere straight away.
+
+## Update 6 (25 Dec 2026): instant controls, multiple subs, Man of the Match, export
+Run `supabase/update-6-motm.sql` once (adds one empty `matches.motm_id` column; nothing else changes).
+
+- **Instant controls.** Goals (goal pad, team desk, penalties), cards, clock pause/resume/±time/added time and subs
+  show on the control panel the moment you tap; the save runs in the background, in the order pressed. The header
+  chip shows `Saving… n` / `All saved ✓`; if a save fails a red message appears and the screen corrects itself.
+  The browser sends how long the action waited before sending (`ago`), so the clock and event minutes use the moment
+  the button was pressed, whatever the phone's own clock says. Undo snapshots are saved after the response (`after()`),
+  knockout sync only runs when a result can change, and the API runs in Vercel's Dublin region next to the database.
+- **Several subs at once.** "+ Add another sub" in each team's Substitution box; one press makes them all (`subs`
+  action, one undo point "2 substitutions"; keeper passes to the incoming player).
+- **Man of the Match.** Panel under the team desks once a match has started; tap a player (either team). Shown on the
+  public match view, the fixture list (⭐) and the stats page (MOTM column + leader card).
+- **Export log (Excel)** and **Backup (JSON)** buttons in the control panel sidebar: results with MOTM, the full
+  event log, line-ups & minutes per match, player stats, table, shoot-outs, squads.

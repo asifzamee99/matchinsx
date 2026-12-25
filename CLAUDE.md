@@ -17,7 +17,7 @@ live player-auction site and now mainly serves the **Match Centre** for a 5-team
 - `teams`, `players` (from the auction; `category` = tier S/A/B/C, plus `jersey_no`, `nickname`), `matches`,
   `match_events`, `match_undo` (snapshot per admin action for Undo).
 - Schema changes are SQL files the owner pastes into Supabase → SQL Editor: `tournament.sql`, `update-2…`, `update-3…`,
-  `update-4-knockout-sync.sql`. `setup-new-project.sql` = everything for a brand-new project. Always idempotent;
+  `update-4-knockout-sync.sql`, `update-5-…`, `update-6-motm.sql` (`matches.motm_id`). `setup-new-project.sql` = everything for a brand-new project. Always idempotent;
   never touch existing results.
 
 ## Tournament rules encoded in code (`src/lib/tournament.ts`)
@@ -42,6 +42,14 @@ live player-auction site and now mainly serves the **Match Centre** for a 5-team
   `shootout_finish` sets pens + full-time and the winner syncs into the next fixture.
 - `/tournament/stats` = player stats page. Player photos live in `public/players/*.webp` (copied from the auction site).
 - Group matches 10-minute halves, Semi 10, Final 15. Times are Bangladesh time (UTC+6).
+
+## Speed (control panel)
+- Match-time actions use `runFast` (ControlPanel): optimistic overlay (`control/optimistic.ts` + `optimistic` in
+  `useTournamentData`) and a sequential background queue; slow actions (`run`) wait for that queue first. Requests carry
+  `ago` (ms between press and send); the API stamps clock/minutes with `now - ago` (AsyncLocalStorage `nowMs()`).
+- Undo snapshot reads run in parallel and the insert/prune happens in `after()`; `needsSync` limits knockout sync.
+  `vercel.json` pins functions to `dub1` (Supabase is eu-west-1).
+- Export: `src/lib/exportLog.ts` (xlsx loaded on demand + JSON backup).
 
 ## Working rules
 - Keep existing styling, team data and completed results intact. Prefer additive SQL.

@@ -1043,3 +1043,7 @@ update public.players p
  where p.name = v.name and (p.photo_url is null or p.photo_url = '');
 
 select count(*) filter (where photo_url like '/players/%') as players_with_photo, count(*) as players from public.players;
+
+
+-- ===== update-6-motm.sql =====
+alter table public.matches add column if not exists motm_id uuid references public.players(id) on delete set null;

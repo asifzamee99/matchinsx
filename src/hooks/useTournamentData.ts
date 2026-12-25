@@ -15,6 +15,15 @@ export interface UndoPoint {
   created_at: string;
 }
 
+/** A change shown on screen before the server confirms it (control panel only). */
+export interface Overlay {
+  id: number;
+  /** Highest saved event id when the overlay was made: a newer saved twin replaces the temporary event. */
+  baseMaxId?: number;
+  match?: { id: string; fn: (m: Match) => Match };
+  events?: MatchEvent[];
+}
+
 export interface TournamentData {
   teams: Team[];
   players: Player[];
@@ -28,6 +37,8 @@ export interface TournamentData {
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
+  /** Instant on-screen updates while a save is in flight. */
+  optimistic: { add: (o: Omit<Overlay, "id">) => number; remove: (id: number) => void };
 }
 
 function apply<T extends { id: string | number }>(list: T[], p: RealtimePostgresChangesPayload<Record<string, unknown>>): T[] {
@@ -58,6 +69,12 @@ export function useTournamentData({ withUndo = false }: { withUndo?: boolean } =
   const [undo, setUndo] = useState<UndoPoint[]>([]);
   const [kicks, setKicks] = useState<ShootoutKick[]>([]);
   const [kicksOk, setKicksOk] = useState(false);
+  const [overlays, setOverlays] = useState<Overlay[]>([]);
+  const overlaySeq = useRef(0);
+  const maxEventId = useRef(0);
+  useEffect(() => {
+    maxEventId.current = events.reduce((mx, e) => (e.id > mx ? e.id : mx), 0);
+  }, [events]);
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -172,7 +189,41 @@ export function useTournamentData({ withUndo = false }: { withUndo?: boolean } =
     };
   }, [kicksOk]);
 
-  return { teams, players, matches, events, undo, kicks, status, loading, error, refresh };
+  const optimistic = useMemo(
+    () => ({
+      add: (o: Omit<Overlay, "id">) => {
+        const id = ++overlaySeq.current;
+        setOverlays((prev) => [...prev, { ...o, id, baseMaxId: maxEventId.current }]);
+        return id;
+      },
+      remove: (id: number) => setOverlays((prev) => prev.filter((o) => o.id !== id)),
+    }),
+    [],
+  );
+  // Pending changes drawn on top of the confirmed data, in the order they were made
+  const matchesView = useMemo(
+    () =>
+      overlays.length
+        ? matches.map((m) => overlays.reduce((acc, o) => (o.match && o.match.id === acc.id ? o.match.fn(acc) : acc), m))
+        : matches,
+    [matches, overlays],
+  );
+  const eventsView = useMemo(() => {
+    if (!overlays.some((o) => o.events?.length)) return events;
+    const used = new Set<number>();
+    const extra = overlays.flatMap((o) =>
+      (o.events ?? []).filter((t) => {
+        const twin = events.find(
+          (e) => e.id > (o.baseMaxId ?? 0) && !used.has(e.id) && e.match_id === t.match_id && e.type === t.type && e.team_id === t.team_id && e.player_id === t.player_id,
+        );
+        if (twin) used.add(twin.id);
+        return !twin;
+      }),
+    );
+    return extra.length ? [...events, ...extra] : events;
+  }, [events, overlays]);
+
+  return { teams, players, matches: matchesView, events: eventsView, undo, kicks, status, loading, error, refresh, optimistic };
 }
 
 /** Derived lookups shared by the public dashboard and the control panel. */

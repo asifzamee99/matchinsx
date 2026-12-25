@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useMemo, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, BarChart3, CalendarDays, Hand, ListOrdered, Radio, Search, Shield, Shirt, Target } from "lucide-react";
+import { ArrowDown, ArrowUp, BarChart3, CalendarDays, Hand, ListOrdered, Radio, Search, Shield, Shirt, Target, Star } from "lucide-react";
 import { TeamBadge } from "@/components/ui/TeamBadge";
 import { DataError } from "@/components/ui/DataError";
 import { SetupNotice } from "@/components/public/SetupNotice";
@@ -12,7 +12,7 @@ import { useNow, useTournamentData } from "@/hooks/useTournamentData";
 import { MatchCentreHeader } from "./TournamentDashboard";
 import { CaptainBadge, PlayerAvatar } from "./parts";
 
-type Key = "player" | "apps" | "minutes" | "goals" | "assists" | "ga" | "gpm" | "penConceded" | "penSaved" | "cleanSheets" | "yellows" | "reds";
+type Key = "player" | "apps" | "minutes" | "goals" | "assists" | "ga" | "gpm" | "penConceded" | "penSaved" | "cleanSheets" | "yellows" | "reds" | "motm";
 
 const COLS: { key: Key; label: string; title: string; fmt?: (s: PlayerStat) => string }[] = [
   { key: "apps", label: "Apps", title: "Appearances (started or came on)" },
@@ -26,6 +26,7 @@ const COLS: { key: Key; label: string; title: string; fmt?: (s: PlayerStat) => s
   { key: "cleanSheets", label: "CS", title: "Clean sheets: goalkeeper of a finished match with no goals conceded" },
   { key: "yellows", label: "YC", title: "Yellow cards" },
   { key: "reds", label: "RC", title: "Red cards" },
+  { key: "motm", label: "MOTM", title: "Man of the match awards" },
 ];
 
 const LEADERS: { key: Key; title: string; icon: ReactNode; unit: string }[] = [
@@ -35,6 +36,7 @@ const LEADERS: { key: Key; title: string; icon: ReactNode; unit: string }[] = [
   { key: "minutes", title: "Minutes played", icon: <CalendarDays size={15} />, unit: "min" },
   { key: "cleanSheets", title: "Clean sheets", icon: <Shield size={15} />, unit: "clean sheets" },
   { key: "penSaved", title: "Penalties saved", icon: <Hand size={15} />, unit: "saved" },
+  { key: "motm", title: "Man of the match", icon: <Star size={15} />, unit: "awards" },
 ];
 
 export function StatsBoard() {

@@ -25,6 +25,8 @@ export interface PlayerStat {
   yellows: number;
   reds: number;
   ownGoals: number;
+  /** Man of the match awards. */
+  motm: number;
   /** Shoot-outs only (never mixed into the numbers above). */
   soTaken: number;
   soScored: number;
@@ -115,6 +117,7 @@ const blank = (player: Player, team: Team | undefined): PlayerStat => ({
   yellows: 0,
   reds: 0,
   ownGoals: 0,
+  motm: 0,
   soTaken: 0,
   soScored: 0,
   soSaved: 0,
@@ -195,6 +198,10 @@ export function computePlayerStats(
           break;
       }
     }
+  }
+  for (const m of matches) {
+    const r = row(m.motm_id);
+    if (r) r.motm++;
   }
   for (const k of kicks) {
     const t = row(k.taker_id);

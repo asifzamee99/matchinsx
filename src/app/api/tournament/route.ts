@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { after } from "next/server";
 import { adminRoute, check, HttpError, readJson } from "@/lib/api";
 import { getAdminSupabase } from "@/lib/supabase-admin";
 import type { Team } from "@/lib/types";
@@ -26,6 +28,22 @@ import {
  */
 
 type Body = Record<string, unknown> & { action?: string };
+
+/**
+ * Moment the operator pressed the button (sent by the control panel as `at`). Clock and event times use it,
+ * so a slow connection never shifts a pause or a goal minute. Ignored if it's more than 20 s off the server clock.
+ */
+const requestTime = new AsyncLocalStorage<number>();
+const nowMs = () => requestTime.getStore() ?? Date.now();
+/**
+ * When the button was actually pressed. The browser sends `ago` = milliseconds between the press and sending the
+ * request (it may have waited behind earlier saves), so the device's own clock setting never matters.
+ */
+function clientTime(b: Body): number {
+  const ago = Number(b.ago);
+  const server = Date.now();
+  return Number.isFinite(ago) && ago > 0 ? server - Math.min(ago, 30_000) : server;
+}
 
 const db = () => getAdminSupabase();
 
@@ -94,7 +112,7 @@ function periodForMinute(m: Pick<Match, "half_minutes" | "et_minutes">, minute: 
 function stamp(m: Match, minute: number | null) {
   if (minute && minute > 0) return { period: periodForMinute(m, minute), minute, second: (minute - 1) * 60 };
   if (m.period === 0 || m.status === "scheduled") return { period: 0, minute: null, second: null };
-  const s = elapsedSec(m);
+  const s = elapsedSec(m, nowMs());
   return { period: m.period, minute: Math.floor(s / 60) + 1, second: s };
 }
 
@@ -258,8 +276,8 @@ async function saveMatch(b: Body) {
 
 async function clock(b: Body) {
   const m = await getMatch(id(b.matchId, "match"));
-  const now = new Date().toISOString();
-  const el = elapsedSec(m);
+  const now = new Date(nowMs()).toISOString();
+  const el = elapsedSec(m, nowMs());
   const op = str(b.op, 20);
   switch (op) {
     case "start": {
@@ -518,6 +536,75 @@ async function setPens(b: Body) {
 }
 
 
+// ───────────────────────────── several subs at once, man of the match ─────────────────────────────
+
+/** Several substitutions for one team in one go (one undo step). pairs = [{ outId, inId }]. */
+async function substituteMany(b: Body) {
+  const m = await getMatch(id(b.matchId, "match"));
+  if (m.status !== "live" && m.status !== "break") throw new HttpError(400, "Substitutions can only be made during a match.");
+  const teamId = id(b.teamId, "team");
+  const side = sideOf(m, teamId);
+  const pairs = Array.isArray(b.pairs) ? (b.pairs as { outId?: unknown; inId?: unknown }[]) : [];
+  if (!pairs.length) throw new HttpError(400, "Add at least one substitution.");
+  const key = side === "home" ? "home_lineup" : "away_lineup";
+  let lineup = [...(m[key] ?? [])];
+  const sq = await squad(teamId);
+  const sentOff = new Set(
+    (check(await db().from("match_events").select("player_id").eq("match_id", m.id).eq("type", "RED")) as { player_id: string | null }[]).map((r) => r.player_id),
+  );
+  const used = m.max_subs != null ? (check(await db().from("match_events").select("id").eq("match_id", m.id).eq("type", "SUB").eq("team_id", teamId)) as unknown[]).length : 0;
+  if (m.max_subs != null && used + pairs.length > m.max_subs) throw new HttpError(400, `Substitution limit is ${m.max_subs}; ${used} already used.`);
+  const seen = new Set<string>();
+  const clean = pairs.map((p) => {
+    const outId = id(p.outId, "player off");
+    const inId = id(p.inId, "player on");
+    if (seen.has(outId) || seen.has(inId)) throw new HttpError(400, "A player appears in more than one of these substitutions.");
+    seen.add(outId);
+    seen.add(inId);
+    if (!lineup.includes(outId)) throw new HttpError(400, `${sq.get(outId) ?? "A player"} is not on the pitch.`);
+    if (lineup.includes(inId)) throw new HttpError(400, `${sq.get(inId) ?? "A player"} is already on the pitch.`);
+    if (!sq.has(inId) || !sq.has(outId)) throw new HttpError(400, "All players must be in this team's squad.");
+    if (sentOff.has(inId)) throw new HttpError(400, `${sq.get(inId)} was sent off and can't come back on.`);
+    lineup = lineup.map((x) => (x === outId ? inId : x));
+    return { outId, inId };
+  });
+  let keeper = m[`${side}_keeper`] ?? null;
+  for (const c of clean) if (keeper === c.outId) keeper = c.inId;
+  await patchMatch(m.id, { [key]: lineup });
+  if (keeper !== (m[`${side}_keeper`] ?? null)) await patchMatchSoft(m.id, { [`${side}_keeper`]: keeper });
+  const minute = int(b.minute, null);
+  const at = stamp(m, minute);
+  check(
+    await db()
+      .from("match_events")
+      .insert(
+        clean.map((c) => ({
+          match_id: m.id,
+          type: "SUB",
+          ...at,
+          team_id: teamId,
+          player_id: c.inId,
+          player_name: sq.get(c.inId) ?? null,
+          related_player_id: c.outId,
+          related_player_name: sq.get(c.outId) ?? null,
+          note: "",
+        })),
+      ),
+  );
+}
+
+/** Man of the match: any player from either squad (or null to clear). */
+async function setMotm(b: Body) {
+  const m = await getMatch(id(b.matchId, "match"));
+  const playerId = optId(b.playerId);
+  if (playerId) {
+    const [h, a] = await Promise.all([squad(m.home_team_id), squad(m.away_team_id)]);
+    if (!h.has(playerId) && !a.has(playerId)) throw new HttpError(400, "The man of the match must play for one of the two teams.");
+  }
+  const { error } = await db().from("matches").update({ motm_id: playerId }).eq("id", m.id);
+  if (error) throw new HttpError(400, "Run update-6 SQL in Supabase to enable Man of the Match.");
+}
+
 // ───────────────────────────── in-match penalties ─────────────────────────────
 
 /** Penalty awarded to teamId: conceded by a defender, then scored / missed / saved. */
@@ -682,25 +769,51 @@ const EVENT_LABELS: Record<string, string> = {
   NOTE: "Live update",
 };
 
-/** Saves the match row + all its events so the next change can be undone. */
-async function snapshot(matchId: string, label: string) {
-  const m = await getMatch(matchId);
-  const events = check(await db().from("match_events").select("*").eq("match_id", matchId).order("id")) as unknown[];
-  const kicks = await kicksOf(matchId);
-  let ins = await db().from("match_undo").insert({ match_id: matchId, label, match_row: m, events, kicks }).select("id").single();
-  if (ins.error) ins = await db().from("match_undo").insert({ match_id: matchId, label, match_row: m, events }).select("id").single();
-  const saved = check(ins) as { id: number };
+interface Snap {
+  match_id: string;
+  label: string;
+  match_row: Match;
+  events: unknown[];
+  kicks: ShootoutKick[];
+  created_at: string;
+}
+
+/** Reads the match row, its events and shoot-out kicks (in parallel) before a change, for Undo. */
+async function captureSnapshot(matchId: string, label: string): Promise<Snap> {
+  const [m, ev, kicks] = await Promise.all([getMatch(matchId), db().from("match_events").select("*").eq("match_id", matchId).order("id"), kicksOf(matchId)]);
+  return { match_id: matchId, label, match_row: m, events: (check(ev) as unknown[]) ?? [], kicks, created_at: new Date().toISOString() };
+}
+
+/** Stores an undo point (runs after the response has been sent) and trims old ones. */
+async function saveSnapshot(snap: Snap) {
+  let ins = await db().from("match_undo").insert(snap);
+  if (ins.error) {
+    const { kicks: _k, ...rest } = snap;
+    void _k;
+    ins = await db().from("match_undo").insert(rest);
+  }
   const old = check(
-    await db().from("match_undo").select("id").eq("match_id", matchId).order("id", { ascending: false }).range(UNDO_KEEP, UNDO_KEEP + 200),
+    await db()
+      .from("match_undo")
+      .select("id")
+      .eq("match_id", snap.match_id)
+      .order("created_at", { ascending: false })
+      .range(UNDO_KEEP, UNDO_KEEP + 200),
   ) as { id: number }[];
-  if (old.length) check(await db().from("match_undo").delete().in("id", old.map((o) => o.id)));
-  return saved.id;
+  if (old.length) await db().from("match_undo").delete().in("id", old.map((o) => o.id));
 }
 
 async function undo(b: Body) {
   const matchId = id(b.matchId, "match");
   const snap = check(
-    await db().from("match_undo").select("*").eq("match_id", matchId).order("id", { ascending: false }).limit(1).maybeSingle(),
+    await db()
+      .from("match_undo")
+      .select("*")
+      .eq("match_id", matchId)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
   ) as { id: number; label: string; match_row: Record<string, unknown>; events: Record<string, unknown>[]; kicks?: Record<string, unknown>[] } | null;
   if (!snap) throw new HttpError(400, "Nothing to undo for this match.");
   const row = Object.fromEntries(Object.entries(snap.match_row).filter(([k]) => !RESTORE_SKIP.has(k)));
@@ -1055,8 +1168,6 @@ async function syncKnockouts(): Promise<string[]> {
   return changes;
 }
 
-/** Actions that can change standings or results, after which knockout slots are re-synced. */
-const SYNC_AFTER = new Set(["penalty", "shootout_finish", "clock", "event", "event_update", "delete_event", "undo", "pens", "tiebreak", "save_match", "reset_tournament", "team_update"]);
 
 /** Which match an action touches, and how it reads in the undo button. */
 async function undoTarget(b: Body): Promise<{ matchId: string; label: string } | null> {
@@ -1067,6 +1178,12 @@ async function undoTarget(b: Body): Promise<{ matchId: string; label: string } |
       return { matchId: id(b.matchId, "match"), label: EVENT_LABELS[str(b.type, 20)] ?? "Event" };
     case "sub":
       return { matchId: id(b.matchId, "match"), label: "Substitution" };
+    case "subs": {
+      const n = Array.isArray(b.pairs) ? b.pairs.length : 0;
+      return { matchId: id(b.matchId, "match"), label: n > 1 ? `${n} substitutions` : "Substitution" };
+    }
+    case "motm":
+      return { matchId: id(b.matchId, "match"), label: "Man of the match" };
     case "penalty":
       return { matchId: id(b.matchId, "match"), label: `Penalty ${str(b.outcome, 10).toLowerCase()}` };
     case "shootout_setup":
@@ -1102,14 +1219,42 @@ async function undoTarget(b: Body): Promise<{ matchId: string; label: string } |
   }
 }
 
+/** Does this action change finished results (so knockout slots may need re-syncing)? */
+async function needsSync(b: Body): Promise<boolean> {
+  switch (b.action) {
+    case "clock":
+      return ["full_time", "reopen", "reset", "postpone", "reschedule"].includes(str(b.op, 20));
+    case "event":
+    case "penalty": {
+      // Goals in a live match don't change the table (only finished matches count)
+      const m = b.matchId ? await getMatch(id(b.matchId, "match")).catch(() => null) : null;
+      return m?.status === "finished";
+    }
+    case "event_update":
+    case "delete_event":
+    case "undo":
+    case "pens":
+    case "tiebreak":
+    case "save_match":
+    case "reset_tournament":
+    case "team_update":
+    case "shootout_finish":
+      return true;
+    default:
+      return false;
+  }
+}
+
 export const POST = adminRoute(async (req) => {
   const b = await readJson<Body>(req);
-  const target = await undoTarget(b);
-  // Undo history is best-effort: if the table is missing (update-2 SQL not run yet) the action still goes ahead.
-  const snapId = target ? await snapshot(target.matchId, target.label).catch(() => null) : null;
-  try {
+  return requestTime.run(clientTime(b), async () => {
+    const target = await undoTarget(b);
+    // Undo point = state before the change. Read now, stored only if the change succeeds, after the reply.
+    const snap = target ? await captureSnapshot(target.matchId, target.label).catch(() => null) : null;
+    const sync = await needsSync(b);
     const result = await run(b);
-    if (b.action !== "sync_fixtures" && SYNC_AFTER.has(String(b.action))) {
+    if (snap) after(() => saveSnapshot(snap).catch(() => undefined));
+    if (sync && b.action !== "sync_fixtures") {
       // Best-effort: a sync problem must never undo the action itself
       try {
         const synced = await syncKnockouts();
@@ -1119,11 +1264,7 @@ export const POST = adminRoute(async (req) => {
       }
     }
     return result;
-  } catch (err) {
-    // The change was refused, so its undo point is meaningless.
-    if (snapId) await db().from("match_undo").delete().eq("id", snapId);
-    throw err;
-  }
+  });
 });
 
 async function run(b: Body) {
@@ -1151,6 +1292,10 @@ async function run(b: Body) {
       return undo(b);
     case "penalty":
       return recordPenalty(b);
+    case "subs":
+      return substituteMany(b);
+    case "motm":
+      return setMotm(b);
     case "shootout_setup":
       return shootoutSetup(b);
     case "shootout_kick":

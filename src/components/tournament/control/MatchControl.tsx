@@ -29,7 +29,8 @@ import type { TournamentStats, UndoPoint } from "@/hooks/useTournamentData";
 import { CaptainBadge, EventMinute, EventText, eventMeta, JerseyNo, MatchClock, PlayerAvatar, playerLabel, ScoreBox, TierChip } from "../parts";
 import { ShootoutConsole, ShootoutSummary } from "./Shootout";
 import { Field, MatchForm } from "./Forms";
-import type { Runner } from "./ControlPanel";
+import type { FastRunner, Runner } from "./ControlPanel";
+import { clockOverlay, eventOverlay, motmOverlay, subsOverlay } from "./optimistic";
 
 interface Props {
   match: Match;
@@ -38,12 +39,13 @@ interface Props {
   stats: TournamentStats;
   now: number;
   run: Runner;
+  runFast: FastRunner;
   busy: boolean;
   undo: UndoPoint[];
   matchNos: number[];
 }
 
-export function MatchControl({ match, players, teams, stats, now, run, busy, undo, matchNos }: Props) {
+export function MatchControl({ match, players, teams, stats, now, run, runFast, busy, undo, matchNos }: Props) {
   const events = useMemo(() => stats.eventsByMatch.get(match.id) ?? [], [stats.eventsByMatch, match.id]);
   const kicks = useMemo(() => stats.kicksByMatch.get(match.id) ?? [], [stats.kicksByMatch, match.id]);
   const home = match.home_team_id ? stats.teamById.get(match.home_team_id) : undefined;
@@ -60,6 +62,9 @@ export function MatchControl({ match, players, teams, stats, now, run, busy, und
     [match, stats.teamById, stats.playerById],
   );
   const clock = (op: string, extra: Record<string, unknown> = {}, msg?: string) => run({ action: "clock", matchId: match.id, op, ...extra }, msg);
+  /** Pause / resume / clock corrections: the clock changes on screen at once, the save follows in the background. */
+  const fastClock = (op: string, extra: { delta?: number; minutes?: number } = {}, okMsg?: string) =>
+    runFast({ action: "clock", matchId: match.id, op, ...extra }, { okMsg, overlay: clockOverlay(match, op, extra) });
 
   return (
     <div className="space-y-4">
@@ -100,11 +105,11 @@ export function MatchControl({ match, players, teams, stats, now, run, busy, und
           {match.status === "live" && match.period >= 1 && match.period <= 4 && (
             <>
               {match.clock_running ? (
-                <button className="btn btn-gold" disabled={busy} onClick={() => clock("pause")}>
+                <button className="btn btn-gold" onClick={() => fastClock("pause")}>
                   <Pause size={16} /> Pause clock
                 </button>
               ) : (
-                <button className="btn btn-success" disabled={busy} onClick={() => clock("resume")}>
+                <button className="btn btn-success" onClick={() => fastClock("resume")}>
                   <Play size={16} /> Resume clock
                 </button>
               )}
@@ -118,7 +123,7 @@ export function MatchControl({ match, players, teams, stats, now, run, busy, und
                   [10, "+10s"],
                   [60, "+1m"],
                 ].map(([d, l]) => (
-                  <button key={l} className="btn px-2 text-xs" disabled={busy} onClick={() => clock("adjust", { delta: d })} title="Correct the clock">
+                  <button key={l} className="btn px-2 text-xs" onClick={() => fastClock("adjust", { delta: +d })} title="Correct the clock">
                     {l}
                   </button>
                 ))}
@@ -128,7 +133,7 @@ export function MatchControl({ match, players, teams, stats, now, run, busy, und
                 <select
                   className="input w-16 py-1"
                   value={match.added_minutes}
-                  onChange={(e) => clock("added", { minutes: +e.target.value }, e.target.value === "0" ? undefined : `+${e.target.value} min shown`)}
+                  onChange={(e) => fastClock("added", { minutes: +e.target.value }, e.target.value === "0" ? undefined : `+${e.target.value} min shown`)}
                 >
                   {Array.from({ length: 11 }, (_, i) => (
                     <option key={i} value={i}>
@@ -201,16 +206,21 @@ export function MatchControl({ match, players, teams, stats, now, run, busy, und
       ) : (
         <>
           {/* Big goal / penalty buttons for the two teams playing */}
-          <GoalPad match={match} home={home} away={away} players={players} run={run} busy={busy} />
+          <GoalPad match={match} home={home} away={away} players={players} runFast={runFast} />
 
           {/* Per-team actions */}
           <div className="grid gap-4 xl:grid-cols-2">
-            <TeamDesk side="home" team={home} match={match} players={players} events={events} run={run} busy={busy} opponent={away} />
-            <TeamDesk side="away" team={away} match={match} players={players} events={events} run={run} busy={busy} opponent={home} />
+            <TeamDesk side="home" team={home} match={match} players={players} events={events} run={run} runFast={runFast} busy={busy} opponent={away} />
+            <TeamDesk side="away" team={away} match={match} players={players} events={events} run={run} runFast={runFast} busy={busy} opponent={home} />
           </div>
         </>
       )}
       {match.status === "finished" && kicks.length > 0 && home && away && <ShootoutSummary match={match} home={home} away={away} kicks={kicks} />}
+
+      {/* Man of the match */}
+      {home && away && match.status !== "scheduled" && match.status !== "postponed" && (
+        <MotmPanel match={match} home={home} away={away} players={players} events={events} runFast={runFast} />
+      )}
 
       {/* Announcement + event log */}
       <div className="panel p-4">
@@ -310,15 +320,13 @@ function GoalPad({
   home,
   away,
   players,
-  run,
-  busy,
+  runFast,
 }: {
   match: Match;
   home: Team | undefined;
   away: Team | undefined;
   players: Player[];
-  run: Runner;
-  busy: boolean;
+  runFast: FastRunner;
 }) {
   const [side, setSide] = useState<"home" | "away" | null>(null);
   const [mode, setMode] = useState<"goal" | "penalty">("goal");
@@ -335,17 +343,21 @@ function GoalPad({
     setOwn(false);
     setMode("goal");
   };
-  const record = async (playerId: string | null) => {
+  const record = (playerId: string | null) => {
     if (!scoring) return;
     const type = own ? "OWN_GOAL" : "GOAL";
-    const ok = await run({ action: "event", matchId: match.id, type, teamId: scoring.id, playerId }, `GOAL for ${scoring.name}!`);
-    if (ok) close();
+    const p = playerId ? players.find((x) => x.id === playerId) : undefined;
+    runFast(
+      { action: "event", matchId: match.id, type, teamId: scoring.id, playerId },
+      { okMsg: `GOAL for ${scoring.name}!`, overlay: eventOverlay(match, type, scoring.id, p ? { id: p.id, name: p.name } : null) },
+    );
+    close();
   };
 
   const big = (t: Team, s: "home" | "away") => (
     <div key={s} className="flex flex-1 flex-col gap-2">
       <button
-        disabled={busy || !live}
+        disabled={!live}
         onClick={() => {
           setSide(s);
           setMode("goal");
@@ -364,7 +376,7 @@ function GoalPad({
         </span>
       </button>
       <button
-        disabled={busy || !live}
+        disabled={!live}
         onClick={() => {
           setSide(s);
           setMode("penalty");
@@ -386,7 +398,7 @@ function GoalPad({
       {!live && <p className="mt-2 text-center text-xs text-steel-400">Goal and penalty buttons work while the match is live (after kick-off, not during breaks).</p>}
 
       {scoring && mode === "penalty" && (
-        <PenaltyFlow match={match} attack={scoring} defend={defending} side={side!} players={players} run={run} busy={busy} onDone={close} />
+        <PenaltyFlow match={match} attack={scoring} defend={defending} side={side!} players={players} runFast={runFast} onDone={close} />
       )}
 
       {scoring && mode === "goal" && pickFrom && (
@@ -403,9 +415,9 @@ function GoalPad({
               <X size={16} />
             </button>
           </div>
-          <PlayerGrid team={pickFrom} lineup={pickLineup} players={players} onPick={(id) => void record(id)} busy={busy} />
+          <PlayerGrid team={pickFrom} lineup={pickLineup} players={players} onPick={(id) => record(id)} busy={false} />
           {!own && (
-            <button className="btn mt-2 w-full text-xs" disabled={busy} onClick={() => void record(null)}>
+            <button className="btn mt-2 w-full text-xs" onClick={() => record(null)}>
               Not sure who scored: record the goal without a name
             </button>
           )}
@@ -422,8 +434,7 @@ function PenaltyFlow({
   defend,
   side,
   players,
-  run,
-  busy,
+  runFast,
   onDone,
 }: {
   match: Match;
@@ -431,10 +442,10 @@ function PenaltyFlow({
   defend: Team;
   side: "home" | "away";
   players: Player[];
-  run: Runner;
-  busy: boolean;
+  runFast: FastRunner;
   onDone: () => void;
 }) {
+  const busy = false;
   const attackLineup = side === "home" ? match.home_lineup : match.away_lineup;
   const defendLineup = side === "home" ? match.away_lineup : match.home_lineup;
   const defendKeeper = (side === "home" ? match.away_keeper : match.home_keeper) ?? "";
@@ -445,8 +456,11 @@ function PenaltyFlow({
   const defenders = squadOf(players, defend.id).filter((p) => defendLineup.includes(p.id));
   const ready = outcome && taker && (outcome !== "SAVED" || keeper);
 
-  async function save() {
-    const ok = await run(
+  function save() {
+    const tk = players.find((x) => x.id === taker);
+    const kp = players.find((x) => x.id === keeper);
+    const type = outcome === "SCORED" ? "PENALTY_GOAL" : outcome === "SAVED" ? "PENALTY_SAVED" : "PENALTY_MISSED";
+    runFast(
       {
         action: "penalty",
         matchId: match.id,
@@ -456,9 +470,12 @@ function PenaltyFlow({
         takerId: taker,
         keeperId: outcome === "SAVED" ? keeper : null,
       },
-      outcome === "SCORED" ? `PENALTY GOAL for ${attack.name}!` : outcome === "SAVED" ? "Penalty saved." : "Penalty missed.",
+      {
+        okMsg: outcome === "SCORED" ? `PENALTY GOAL for ${attack.name}!` : outcome === "SAVED" ? "Penalty saved." : "Penalty missed.",
+        overlay: eventOverlay(match, type, attack.id, tk ? { id: tk.id, name: tk.name } : null, outcome === "SAVED" && kp ? { id: kp.id, name: kp.name } : null),
+      },
     );
-    if (ok) onDone();
+    onDone();
   }
 
   const step = (n: number, label: string, done: boolean) => (
@@ -627,7 +644,8 @@ function EventRow({
 }) {
   const meta = eventMeta(e.type);
   const team = e.team_id ? teamById.get(e.team_id) : undefined;
-  const deletable = !["KICKOFF", "PERIOD_START", "PERIOD_END", "FULL_TIME", "PENALTIES"].includes(e.type);
+  const saving = e.id < 0;
+  const deletable = !saving && !["KICKOFF", "PERIOD_START", "PERIOD_END", "FULL_TIME", "PENALTIES"].includes(e.type);
   const [editing, setEditing] = useState(false);
   return (
     <li className="rounded-md bg-navy-950/40 px-2.5 py-1.5 text-sm">
@@ -639,7 +657,8 @@ function EventRow({
           <span className="mr-1.5 text-[11px] uppercase tracking-wider text-steel-500">{meta.label}</span>
           <EventText e={e} />
         </span>
-        {EDITABLE.has(e.type) && (
+        {saving && <span className="chip border-amber-400/50 px-1.5 text-[9px] text-amber-200">saving…</span>}
+        {!saving && EDITABLE.has(e.type) && (
           <button className={cn("btn btn-ghost px-2", editing && "text-cyan-200")} disabled={busy} onClick={() => setEditing((v) => !v)} title="Edit">
             {editing ? <X size={14} /> : <Pencil size={14} />}
           </button>
@@ -778,6 +797,7 @@ function TeamDesk({
   players,
   events,
   run,
+  runFast,
   busy,
 }: {
   side: "home" | "away";
@@ -787,6 +807,7 @@ function TeamDesk({
   players: Player[];
   events: MatchEvent[];
   run: Runner;
+  runFast: FastRunner;
   busy: boolean;
 }) {
   const squad = useMemo(() => squadOf(players, team?.id), [players, team?.id]);
@@ -800,8 +821,7 @@ function TeamDesk({
   const [playerId, setPlayerId] = useState("");
   const [assistId, setAssistId] = useState("");
   const [minute, setMinute] = useState("");
-  const [outId, setOutId] = useState("");
-  const [inId, setInId] = useState("");
+  const [pairs, setPairs] = useState<{ outId: string; inId: string }[]>([{ outId: "", inId: "" }]);
   const [editLineup, setEditLineup] = useState(false);
   const [draft, setDraft] = useState<string[]>(lineup);
   const currentKeeper = (side === "home" ? match.home_keeper : match.away_keeper) ?? null;
@@ -830,26 +850,45 @@ function TeamDesk({
   const subsUsed = events.filter((e) => e.type === "SUB" && e.team_id === team.id).length;
   const bench = squad.filter((p) => !onField.has(p.id) && !sentOff.has(p.id));
 
-  async function submitEvent() {
+  const nameOf = (pid: string) => players.find((x) => x.id === pid)?.name ?? "";
+
+  function submitEvent() {
     if (!kind) return;
-    const ok = await run(
+    const p = playerId ? { id: playerId, name: nameOf(playerId) } : null;
+    const a = goalish && assistId ? { id: assistId, name: nameOf(assistId) } : null;
+    runFast(
       { action: "event", matchId: match.id, type: kind, teamId: team!.id, playerId: playerId || null, assistId: goalish ? assistId || null : null, minute: minute || null },
-      kind === "YELLOW" || kind === "RED" ? "Card recorded." : `Goal for ${team!.name}!`,
+      {
+        okMsg: kind === "YELLOW" || kind === "RED" ? "Card recorded." : `Goal for ${team!.name}!`,
+        // a typed-in minute is placed by the server; the screen just waits for it
+        overlay: minute ? undefined : eventOverlay(match, kind, team!.id, p, a),
+      },
     );
-    if (ok) {
-      setKind(null);
-      setPlayerId("");
-      setAssistId("");
-      setMinute("");
-    }
+    setKind(null);
+    setPlayerId("");
+    setAssistId("");
+    setMinute("");
   }
 
-  async function submitSub() {
-    const ok = await run({ action: "sub", matchId: match.id, teamId: team!.id, outId, inId }, "Substitution made.");
-    if (ok) {
-      setOutId("");
-      setInId("");
-    }
+  const readyPairs = pairs.filter((p) => p.outId && p.inId);
+  const pairIds = pairs.flatMap((p) => [p.outId, p.inId]).filter(Boolean);
+  const dupes = pairIds.length !== new Set(pairIds).size;
+  const overLimit = match.max_subs != null && subsUsed + readyPairs.length > match.max_subs;
+
+  function submitSubs() {
+    if (!readyPairs.length || dupes) return;
+    runFast(
+      { action: "subs", matchId: match.id, teamId: team!.id, pairs: readyPairs },
+      {
+        okMsg: readyPairs.length > 1 ? `${readyPairs.length} substitutions made.` : "Substitution made.",
+        overlay: subsOverlay(
+          match,
+          team!.id,
+          readyPairs.map((p) => ({ ...p, outName: nameOf(p.outId), inName: nameOf(p.inId) })),
+        ),
+      },
+    );
+    setPairs([{ outId: "", inId: "" }]);
   }
 
   return (
@@ -898,7 +937,7 @@ function TeamDesk({
                 <input type="number" min={1} max={150} className="input" value={minute} onChange={(e) => setMinute(e.target.value)} />
               </Field>
               <div className="flex items-end">
-                <button className="btn btn-primary w-full" disabled={busy || (!goalish && !playerId)} onClick={submitEvent}>
+                <button className="btn btn-primary w-full" disabled={!goalish && !playerId} onClick={submitEvent}>
                   <Save size={15} /> Record {KINDS.find((k) => k.kind === kind)?.label.toLowerCase()}
                 </button>
               </div>
@@ -916,29 +955,58 @@ function TeamDesk({
               {match.max_subs != null ? ` of ${match.max_subs}` : " · rolling"}
             </span>
           </div>
-          <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
-            <select className="input" value={outId} onChange={(e) => setOutId(e.target.value)} aria-label="Player off">
-              <option value="">↓ Off (on pitch)</option>
-              {squad
-                .filter((p) => onField.has(p.id))
-                .map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {playerLabel(p)} ({p.category})
-                  </option>
-                ))}
-            </select>
-            <select className="input" value={inId} onChange={(e) => setInId(e.target.value)} aria-label="Player on">
-              <option value="">↑ On (bench)</option>
-              {bench.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {playerLabel(p)} ({p.category} · {p.position})
-                </option>
-              ))}
-            </select>
-            <button className="btn btn-gold" disabled={busy || !outId || !inId} onClick={submitSub}>
-              <ArrowUpRight size={14} />
-              <ArrowDownLeft size={14} className="-ml-2" /> Sub
-            </button>
+          <div className="space-y-2">
+            {pairs.map((pr, i) => {
+              const takenElsewhere = new Set(pairs.filter((_, j) => j !== i).flatMap((q) => [q.outId, q.inId]));
+              const set = (k: "outId" | "inId", v: string) => setPairs((all) => all.map((q, j) => (j === i ? { ...q, [k]: v } : q)));
+              return (
+                <div key={i} className="grid grid-cols-[1fr_1fr_auto] gap-2">
+                  <select className="input" value={pr.outId} onChange={(e) => set("outId", e.target.value)} aria-label="Player off">
+                    <option value="">↓ Off (on pitch)</option>
+                    {squad
+                      .filter((p) => onField.has(p.id) && !takenElsewhere.has(p.id))
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {playerLabel(p)} ({p.category})
+                        </option>
+                      ))}
+                  </select>
+                  <select className="input" value={pr.inId} onChange={(e) => set("inId", e.target.value)} aria-label="Player on">
+                    <option value="">↑ On (bench)</option>
+                    {bench
+                      .filter((p) => !takenElsewhere.has(p.id))
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {playerLabel(p)} ({p.category} · {p.position})
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    className="btn btn-ghost px-2"
+                    title="Remove this row"
+                    disabled={pairs.length === 1 && !pr.outId && !pr.inId}
+                    onClick={() => setPairs((all) => (all.length === 1 ? [{ outId: "", inId: "" }] : all.filter((_, j) => j !== i)))}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              );
+            })}
+            <div className="flex flex-wrap gap-2">
+              <button
+                className="btn px-2.5 text-xs"
+                disabled={pairs.length >= Math.min(lineup.length, bench.length)}
+                onClick={() => setPairs((all) => [...all, { outId: "", inId: "" }])}
+              >
+                + Add another sub
+              </button>
+              <button className="btn btn-gold ml-auto" disabled={!readyPairs.length || dupes || overLimit} onClick={submitSubs}>
+                <ArrowUpRight size={14} />
+                <ArrowDownLeft size={14} className="-ml-2" />
+                {readyPairs.length > 1 ? `Make ${readyPairs.length} subs` : "Sub"}
+              </button>
+            </div>
+            {overLimit && <p className="text-[11px] text-amber-200">That would go over the limit of {match.max_subs} substitutions.</p>}
           </div>
           {lineup.length === 0 && <p className="mt-1 text-[11px] text-amber-200">Set the starting line-up first.</p>}
         </div>
@@ -1034,6 +1102,85 @@ function TeamDesk({
             })}
           </ul>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** Man of the match: pick from the players who took part (starters, subs used), either team. */
+function MotmPanel({
+  match,
+  home,
+  away,
+  players,
+  events,
+  runFast,
+}: {
+  match: Match;
+  home: Team;
+  away: Team;
+  players: Player[];
+  events: MatchEvent[];
+  runFast: FastRunner;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  const played = useMemo(() => {
+    const ids = new Set<string>([
+      ...(match.home_start ?? []),
+      ...(match.away_start ?? []),
+      ...match.home_lineup,
+      ...match.away_lineup,
+      ...events.filter((e) => e.type === "SUB" && e.player_id).map((e) => e.player_id as string),
+    ]);
+    return ids;
+  }, [match.home_start, match.away_start, match.home_lineup, match.away_lineup, events]);
+  const current = match.motm_id ? players.find((p) => p.id === match.motm_id) : undefined;
+  const pick = (id: string | null) =>
+    runFast(
+      { action: "motm", matchId: match.id, playerId: id },
+      { okMsg: id ? `Man of the match: ${players.find((p) => p.id === id)?.name ?? ""}` : "Man of the match cleared.", overlay: motmOverlay(match, id) },
+    );
+  const column = (t: Team) => {
+    const list = squadOf(players, t.id).filter((p) => showAll || played.has(p.id) || p.id === match.motm_id);
+    return (
+      <div className="min-w-0 flex-1">
+        <div className="mb-1.5 flex items-center gap-2">
+          <TeamBadge team={t} size={20} />
+          <span className="truncate text-xs font-semibold uppercase text-steel-200">{t.name}</span>
+        </div>
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+          {list.map((p) => (
+            <MiniTile key={p.id} p={p} active={match.motm_id === p.id} onClick={() => pick(match.motm_id === p.id ? null : p.id)} />
+          ))}
+          {list.length === 0 && <span className="col-span-full text-xs text-steel-500">No line-up recorded.</span>}
+        </div>
+      </div>
+    );
+  };
+  return (
+    <div className="panel p-4">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <span className="text-lg">⭐</span>
+        <span className="panel-title text-sm">Man of the match</span>
+        {current ? (
+          <span className="chip border-gold-accent/60 px-2.5 py-1 normal-case tracking-normal text-amber-100">
+            {playerLabel(current)}
+          </span>
+        ) : (
+          <span className="text-xs text-steel-400">Not picked yet: tap a player.</span>
+        )}
+        <label className="ml-auto flex items-center gap-1.5 text-[11px] text-steel-400">
+          <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> Show whole squads
+        </label>
+        {current && (
+          <button className="btn btn-ghost px-2 text-xs" onClick={() => pick(null)}>
+            Clear
+          </button>
+        )}
+      </div>
+      <div className="flex flex-col gap-4 lg:flex-row">
+        {column(home)}
+        {column(away)}
       </div>
     </div>
   );
